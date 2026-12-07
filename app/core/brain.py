@@ -871,9 +871,22 @@ class Brain:
 
         logger.info(f"⏱️ [PERF] Context loaded in {(time.perf_counter() - t0)*1000:.1f}ms (is_complex={is_complex})")
 
-        # ── Component 3 & 4: Failure tracking & dynamic step budget ──
+        # ── Component 3 & 4: Failure tracking, repeat breaker & dynamic step budget ──
         consecutive_failures = 0
         last_failed_tool = None
+        call_counts: Dict[Tuple[str, str], int] = {}
+        failed_sigs: set = set()
+        for prev in history:
+            prev_action = prev.get("action")
+            if prev_action and str(prev_action).upper() != "FINAL":
+                prev_sig = (prev_action, json.dumps(prev.get("params") or {}, sort_keys=True, default=str))
+                call_counts[prev_sig] = call_counts.get(prev_sig, 0) + 1
+                prev_obs = prev.get("observation")
+                prev_ok = prev_obs.success if hasattr(prev_obs, "success") else (
+                    prev_obs.get("success", True) if isinstance(prev_obs, dict) else True
+                )
+                if not prev_ok:
+                    failed_sigs.add(prev_sig)
         step_budget = prior_steps + self.max_steps  # e.g., 0+10=10 on Turn 1, 10+10=20 on Turn 2
         step = prior_steps
 
@@ -1387,22 +1400,50 @@ class Brain:
                     logger.info(f"⏱️ [PERF] Goal reached in {total_ms:.1f}ms ({step} steps)")
                     return self._finalize(action_data.response, session_id, history)
                     
-                # Execute tool using dispatcher with performance tracking
-                t_tool_start = time.perf_counter()
-                observation = self.dispatcher.execute(action_data.action, action_data.params)
-                t_tool = time.perf_counter() - t_tool_start
-                logger.info(f"⏱️ [PERF] Step {step} Tool '{action_data.action}' executed in {t_tool*1000:.1f}ms (success={observation.success})")
+                # Repeat-call circuit breaker: block identical retry after failure, or 3rd identical call
+                call_sig = (
+                    action_data.action,
+                    json.dumps(action_data.params or {}, sort_keys=True, default=str),
+                )
+                prev_calls = call_counts.get(call_sig, 0)
+                if call_sig in failed_sigs or prev_calls >= 2:
+                    reason = (
+                        "previously failed with these exact parameters"
+                        if call_sig in failed_sigs
+                        else f"was already called {prev_calls} times with identical parameters"
+                    )
+                    block_msg = (
+                        f"REPEAT_BLOCKED: Tool '{action_data.action}' {reason}. "
+                        "Change your approach or parameters, use a different tool, or return action='FINAL' explaining the blocker."
+                    )
+                    logger.warning(f"⛔ Repeat-call breaker at step {step}: {block_msg}")
+                    observation = ToolObservation(
+                        tool_name=action_data.action,
+                        success=False,
+                        result="",
+                        error=block_msg,
+                    )
+                else:
+                    # Execute tool using dispatcher with performance tracking
+                    t_tool_start = time.perf_counter()
+                    observation = self.dispatcher.execute(action_data.action, action_data.params)
+                    t_tool = time.perf_counter() - t_tool_start
+                    logger.info(f"⏱️ [PERF] Step {step} Tool '{action_data.action}' executed in {t_tool*1000:.1f}ms (success={observation.success})")
 
-                if context.consume_confirmation_timeout(session_id):
-                    logger.warning(f"Confirmation timed out for '{action_data.action}'. Ending task as denied.")
-                    self._clear_continuation(session_id)
-                    denied_msg = f"Confirmation timed out and was marked as denied, {self.user_name}. Ending the task."
-                    if step_callback:
-                        try:
-                            step_callback({"type": "final", "response": denied_msg})
-                        except Exception:
-                            pass
-                    return self._finalize(denied_msg, session_id, history)
+                    call_counts[call_sig] = prev_calls + 1
+                    if not observation.success:
+                        failed_sigs.add(call_sig)
+
+                    if context.consume_confirmation_timeout(session_id):
+                        logger.warning(f"Confirmation timed out for '{action_data.action}'. Ending task as denied.")
+                        self._clear_continuation(session_id)
+                        denied_msg = f"Confirmation timed out and was marked as denied, {self.user_name}. Ending the task."
+                        if step_callback:
+                            try:
+                                step_callback({"type": "final", "response": denied_msg})
+                            except Exception:
+                                pass
+                        return self._finalize(denied_msg, session_id, history)
 
                 context.last_tool_used = action_data.action
                 if not observation.success and observation.error:

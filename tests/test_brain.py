@@ -196,3 +196,45 @@ def test_reflection_block_uses_mcp_input_schema_properties():
     assert "text (required)" in block
     assert "submit" in block
     assert "parameters: []" not in block
+
+
+def test_repeat_call_breaker_blocks_failed_retry_and_third_identical_call():
+    from app.core.brain import Brain
+    from app.models.agent import ToolObservation
+
+    mock_dispatcher = MagicMock()
+    mock_dispatcher.execute.side_effect = [
+        ToolObservation(tool_name="fake_tool", success=False, result="", error="bad param"),
+        ToolObservation(tool_name="good_tool", success=True, result="ok", error=None),
+        ToolObservation(tool_name="good_tool", success=True, result="ok", error=None),
+    ]
+
+    with patch("app.core.brain.get_gemini_client", return_value=MagicMock()):
+        brain = Brain(dispatcher=mock_dispatcher)
+    brain.is_connected = True
+
+    llm_outputs = [
+        '{"thought":"try 1","action":"fake_tool","params":{"a":1},"response":null}',
+        '{"thought":"retry identical fail","action":"fake_tool","params":{"a":1},"response":null}',
+        '{"thought":"switch tool 1","action":"good_tool","params":{"x":2},"response":null}',
+        '{"thought":"switch tool 2","action":"good_tool","params":{"x":2},"response":null}',
+        '{"thought":"repeat 3rd identical","action":"good_tool","params":{"x":2},"response":null}',
+        '{"thought":"finish after repeat block","action":"FINAL","params":{},"response":"Finished cleanly."}',
+    ]
+
+    observations_seen = []
+    def capture_cb(ev):
+        if ev.get("type") == "observation":
+            observations_seen.append(ev["observation"])
+
+    with patch.object(brain, "_maybe_load_relevant_skill", return_value=""), \
+         patch.object(brain, "_generate_text_or_json", side_effect=llm_outputs):
+        res = brain.think("test repeats", session_id="repeat_breaker_sess", step_callback=capture_cb)
+
+    assert "Finished cleanly." in res
+    # dispatcher.execute called ONLY 3 times (not 5): step 2 and step 5 were blocked!
+    assert mock_dispatcher.execute.call_count == 3
+    assert observations_seen[1]["success"] is False
+    assert "REPEAT_BLOCKED" in (observations_seen[1]["error"] or "")
+    assert observations_seen[4]["success"] is False
+    assert "REPEAT_BLOCKED" in (observations_seen[4]["error"] or "")
