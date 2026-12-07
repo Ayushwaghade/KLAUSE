@@ -139,3 +139,26 @@ def test_download_file_success(mock_urlopen):
                 assert "Success" in res
                 assert "12" in res
                 mock_makedirs.assert_called_once_with("dest", exist_ok=True)
+
+
+def test_codebase_context_excludes_env_and_secret_files(tmp_path):
+    from app.core.brain import Brain
+    (tmp_path / ".env").write_text("GEMINI_API_KEY=supersecret", encoding="utf-8")
+    (tmp_path / ".env.local").write_text("NVIDIA_API_KEY=secret2", encoding="utf-8")
+    (tmp_path / ".server_token").write_text("tok-123", encoding="utf-8")
+    (tmp_path / "secrets.json").write_text('{"api": "123"}', encoding="utf-8")
+    (tmp_path / "credentials.yaml").write_text("pass: 123", encoding="utf-8")
+    (tmp_path / "api_key.txt").write_text("key-xyz", encoding="utf-8")
+    (tmp_path / "app_main.py").write_text("def hello():\n    return 'world'\n", encoding="utf-8")
+
+    brain = Brain(dispatcher=MagicMock())
+    ctx = brain._get_codebase_context(str(tmp_path))
+
+    assert "app_main.py" in ctx
+    assert "supersecret" not in ctx
+    assert "secret2" not in ctx
+    assert "tok-123" not in ctx
+    assert "secrets.json" not in ctx
+    assert "credentials.yaml" not in ctx
+    assert "api_key.txt" not in ctx
+    assert ".env" not in ctx

@@ -1693,8 +1693,12 @@ class Brain:
         }
         allowed_extensions = {
             ".py", ".json", ".yaml", ".yml", ".md", ".txt", ".js", ".ts", 
-            ".html", ".css", ".ini", ".sh", ".bat", "Dockerfile", ".env"
+            ".html", ".css", ".ini", ".sh", ".bat", "Dockerfile"
         }
+        secret_name_re = re.compile(
+            r"(?:^|[._-])(key|keys|secret|secrets|token|tokens|credential|credentials|apikey|api_key)(?:$|[._-])",
+            re.IGNORECASE,
+        )
         
         context_blocks = []
         total_chars = 0
@@ -1709,6 +1713,15 @@ class Brain:
             dirs[:] = [d for d in dirs if d not in ignored_dirs]
             
             for file in files:
+                file_lower = file.lower()
+                if (
+                    file_lower.startswith(".env")
+                    or file_lower.endswith(".env")
+                    or ".env." in file_lower
+                    or secret_name_re.search(file)
+                ):
+                    continue
+
                 ext = os.path.splitext(file)[1]
                 if ext not in allowed_extensions and file not in allowed_extensions:
                     continue
