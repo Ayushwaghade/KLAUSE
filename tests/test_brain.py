@@ -162,3 +162,37 @@ def test_codebase_context_excludes_env_and_secret_files(tmp_path):
     assert "credentials.yaml" not in ctx
     assert "api_key.txt" not in ctx
     assert ".env" not in ctx
+
+
+def test_reflection_block_uses_mcp_input_schema_properties():
+    from app.core.brain import Brain
+    from app.tools.base import BaseTool
+
+    def _invoke(**kwargs):
+        return "err"
+
+    mcp_tool = BaseTool(
+        name="mcp__playwright__browser_type_test",
+        description="Type text into element",
+        func=_invoke,
+        group="browser",
+        source="mcp:playwright",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "ref": {"type": "string"},
+                "text": {"type": "string"},
+                "submit": {"type": "boolean"},
+            },
+            "required": ["ref", "text"],
+        },
+    )
+
+    brain = Brain(dispatcher=MagicMock())
+    with patch("app.tools.base.tool_registry", {"mcp__playwright__browser_type_test": mcp_tool}):
+        block = brain._build_reflection_block(2, "mcp__playwright__browser_type_test")
+
+    assert "ref (required)" in block
+    assert "text (required)" in block
+    assert "submit" in block
+    assert "parameters: []" not in block

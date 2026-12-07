@@ -1649,8 +1649,14 @@ class Brain:
             import inspect
             tool_inst = tool_registry.get(last_failed_tool)
             if tool_inst:
-                sig = inspect.signature(tool_inst.func)
-                params = [p for p in sig.parameters if p not in ("confirm_fn", "self", "args", "kwargs")]
+                input_schema = getattr(tool_inst, "input_schema", None)
+                if isinstance(input_schema, dict) and isinstance(input_schema.get("properties"), dict):
+                    props = input_schema["properties"]
+                    req = set(input_schema.get("required") or [])
+                    params = [f"{k} (required)" if k in req else k for k in props.keys()]
+                else:
+                    sig = inspect.signature(tool_inst.func)
+                    params = [p for p in sig.parameters if p not in ("confirm_fn", "self", "args", "kwargs")]
                 tool_hint = (
                     f"\n   Tool '{last_failed_tool}' accepts EXACTLY these parameters: {params}\n"
                     f"   Its description: {tool_inst.description}\n"
