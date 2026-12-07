@@ -606,6 +606,11 @@ class Brain:
         logger.info(f"Received user goal: {user_input} (Session: {session_id})")
         self._cached_codebase_context = None
 
+        # Clear any stale interrupt/confirmation-timeout flags at request entry (before any LLM or skill call)
+        context.session_id = session_id
+        context.clear_interrupt(session_id)
+        context.consume_confirmation_timeout(session_id)
+
         # Check deterministic fast-path before any context loading or LLM calls
         fast_path = self._check_fast_path(user_input)
         if fast_path:
@@ -713,13 +718,21 @@ class Brain:
                 "please set your `GEMINI_API_KEY` in the `.env` file."
             )
 
+        if context.is_interrupted(session_id):
+            logger.warning(f"Think: Session {session_id} interrupted before skill load. Terminating.")
+            self._clear_continuation(session_id)
+            return f"Execution interrupted by you, {self.user_name}. Operations terminated."
+
         # Detect and pre-load matched skills from cloned skill repository
         loaded_skill_str = self._maybe_load_relevant_skill(user_input, is_complex=is_complex)
 
+        if context.is_interrupted(session_id):
+            logger.warning(f"Think: Session {session_id} interrupted during skill load. Terminating.")
+            self._clear_continuation(session_id)
+            return f"Execution interrupted by you, {self.user_name}. Operations terminated."
+
         # Set session context properties
-        from app.core.context import context
         context.session_id = session_id
-        context.clear_interrupt(session_id)
         
         # Load stored session folder from JSON config if not loaded
         from app.tools.session_tools import _load_session_settings
@@ -1379,6 +1392,17 @@ class Brain:
                 observation = self.dispatcher.execute(action_data.action, action_data.params)
                 t_tool = time.perf_counter() - t_tool_start
                 logger.info(f"⏱️ [PERF] Step {step} Tool '{action_data.action}' executed in {t_tool*1000:.1f}ms (success={observation.success})")
+
+                if context.consume_confirmation_timeout(session_id):
+                    logger.warning(f"Confirmation timed out for '{action_data.action}'. Ending task as denied.")
+                    self._clear_continuation(session_id)
+                    denied_msg = f"Confirmation timed out and was marked as denied, {self.user_name}. Ending the task."
+                    if step_callback:
+                        try:
+                            step_callback({"type": "final", "response": denied_msg})
+                        except Exception:
+                            pass
+                    return self._finalize(denied_msg, session_id, history)
 
                 context.last_tool_used = action_data.action
                 if not observation.success and observation.error:

@@ -28,6 +28,9 @@ class SessionContext:
         # Map: request_id -> approved (bool)
         self._confirmation_responses: Dict[str, bool] = {}
         
+        # Session IDs whose latest confirmation timed out
+        self._timed_out_confirmations: Set[str] = set()
+        
         # Set of interrupted session_ids
         self._interrupted_sessions: Set[str] = set()
 
@@ -132,6 +135,9 @@ class SessionContext:
     def remove_connection(self, session_id: str):
         logger.info(f"SessionContext: Removing connection for session {session_id}")
         self._active_connections.pop(session_id, None)
+        if session_id in self._confirmation_events:
+            logger.warning(f"SessionContext: Auto-denying pending confirmation on WebSocket close for session {session_id}")
+            self.resolve_confirmation(session_id, approved=False)
 
     def broadcast_to_ui(self, message: dict, session_id: Optional[str] = None):
         """Thread-safe broadcast of a JSON message payload to UI WebSocket connection(s)."""
@@ -170,9 +176,10 @@ class SessionContext:
     # --- Synchronous Confirmation Bridge ---
 
     def request_confirmation(self, session_id: str, prompt: str) -> bool:
+        from app.config.config import settings
         req_id = str(uuid.uuid4())
         event = threading.Event()
-        
+        self._timed_out_confirmations.discard(session_id)
         self._confirmation_events[session_id] = (req_id, event)
         
         conn = self._active_connections.get(session_id)
@@ -187,16 +194,21 @@ class SessionContext:
                 }),
                 loop
             )
-            logger.info(f"SessionContext: Dispatched confirmation prompt to session {session_id}: {prompt}")
+            timeout_s = float(getattr(settings.ai, "confirmation_timeout_seconds", 90.0))
+            logger.info(f"SessionContext: Dispatched confirmation prompt to session {session_id} (timeout={timeout_s}s): {prompt}")
             
-            # Wait up to 5 minutes for user reply
-            completed = event.wait(timeout=300.0)
+            completed = event.wait(timeout=timeout_s)
             
             # Clean up structures
             self._confirmation_events.pop(session_id, None)
+            if not completed:
+                self._confirmation_responses.pop(req_id, None)
+                self._timed_out_confirmations.add(session_id)
+                logger.warning(f"SessionContext: Confirmation timed out after {timeout_s}s for session {session_id}; returning denied.")
+                return False
+
             approved = self._confirmation_responses.pop(req_id, False)
-            
-            logger.info(f"SessionContext: Confirmation resolved for session {session_id} with result approved={approved} (timeout={not completed})")
+            logger.info(f"SessionContext: Confirmation resolved for session {session_id} with result approved={approved} (timeout=False)")
             return approved
         else:
             logger.info(f"SessionContext: No active WebSocket connection for session {session_id}. Falling back to CLI console confirmation.")
@@ -211,6 +223,15 @@ class SessionContext:
             except Exception as e:
                 logger.error(f"SessionContext: Exception during CLI confirmation check: {e}")
                 return False
+
+    def was_confirmation_timed_out(self, session_id: str) -> bool:
+        return session_id in self._timed_out_confirmations
+
+    def consume_confirmation_timeout(self, session_id: str) -> bool:
+        if session_id in self._timed_out_confirmations:
+            self._timed_out_confirmations.discard(session_id)
+            return True
+        return False
 
     def resolve_confirmation(self, session_id: str, approved: bool):
         pair = self._confirmation_events.get(session_id)

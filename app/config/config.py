@@ -19,6 +19,7 @@ class AISettings(BaseModel):
     nvidia_base_url: str = "https://integrate.api.nvidia.com/v1"
     nvidia_timeout_seconds: float = 120.0
     nvidia_max_retries: int = 0
+    confirmation_timeout_seconds: float = 90.0
     embedding_model: str = "models/embedding-001"
     max_tokens: int = 8192
     max_steps: int = 10

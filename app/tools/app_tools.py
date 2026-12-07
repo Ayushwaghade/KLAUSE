@@ -64,6 +64,7 @@ def request_user_confirmation(prompt: str = "", message: Optional[str] = None) -
     
     if approved:
         return "User approved: Yes"
-    else:
-        return "User approved: No"
+    if context.was_confirmation_timed_out(session_id):
+        return "Error: Confirmation denied (timed out waiting for user response)."
+    return "User approved: No"
 
