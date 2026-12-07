@@ -204,8 +204,9 @@ class Brain:
     def _generate_text_or_json(self, prompt: str, enforce_json: bool = True) -> str:
         """Generates text or structured JSON from the active provider client (Gemini or NVIDIA OpenAI)."""
         if self.provider == "nvidia":
+            nv_prompt = prompt
             if enforce_json:
-                prompt += (
+                nv_prompt += (
                     "\n\n════════════════════════════════════════════════════════════\n"
                     "CRITICAL: JSON RESPONSE FORMAT REQUIRED\n"
                     "════════════════════════════════════════════════════════════\n"
@@ -239,7 +240,7 @@ class Brain:
                     "Do not add any markup formatting or markdown formatting outside the JSON object.\n"
                 )
             logger.info(f"🧠 Calling NVIDIA/Nemotron model: '{self.model_name}'...")
-            logger.debug(f"Sending prompt to NVIDIA {self.model_name}:\n{prompt}")
+            logger.debug(f"Sending prompt to NVIDIA {self.model_name}:\n{nv_prompt}")
             is_reasoning_model = "lightning" in self.model_name.lower() or "reasoning" in self.model_name.lower()
             extra_body = {}
             if is_reasoning_model:
@@ -250,7 +251,7 @@ class Brain:
             
             kwargs = {
                 "model": self.model_name,
-                "messages": [{"role": "user", "content": prompt}],
+                "messages": [{"role": "user", "content": nv_prompt}],
                 "temperature": 1.0 if is_reasoning_model else 0.2,
                 "extra_body": extra_body if extra_body else None
             }
@@ -259,10 +260,48 @@ class Brain:
                 
             # Filter None/empty keys from kwargs
             kwargs = {k: v for k, v in kwargs.items() if v is not None}
-            
-            completion = self.client.chat.completions.create(**kwargs)
-            raw_text = completion.choices[0].message.content.strip()
-            return raw_text
+
+            try:
+                completion = self.client.chat.completions.create(**kwargs)
+                raw_text = completion.choices[0].message.content.strip()
+                return raw_text
+            except Exception as nv_err:
+                status_code = getattr(nv_err, "status_code", None)
+                err_name = type(nv_err).__name__.lower()
+                err_str = str(nv_err).lower()
+                is_fallback_eligible = (
+                    isinstance(nv_err, TimeoutError)
+                    or "timeout" in err_name
+                    or "connect" in err_name
+                    or (isinstance(status_code, int) and (status_code == 404 or status_code >= 500))
+                    or any(tok in err_str for tok in ("timed out", "timeout", "connection error", "connection aborted", "404", "500", "502", "503", "504"))
+                )
+                if not is_fallback_eligible:
+                    raise
+
+                logger.warning(
+                    f"⚠️ NVIDIA model '{self.model_name}' failed ({type(nv_err).__name__}: {nv_err}). "
+                    "Falling back once to Gemini ladder (SMART tier)..."
+                )
+                from app.core.model_ladder import call_gemini_ladder, SMART
+                from google.genai import types
+
+                config = None
+                if enforce_json:
+                    self.rebuild_schema()
+                    config = types.GenerateContentConfig(
+                        response_mime_type="application/json",
+                        response_schema=self.schema,
+                    )
+                gemini_key = settings.gemini_api_key or os.environ.get("GEMINI_API_KEY")
+                response = call_gemini_ladder(
+                    contents=prompt,
+                    tier=SMART,
+                    config=config,
+                    preferred_model=None,
+                    api_key=gemini_key,
+                )
+                return response.text.strip()
         else:
             # Gemini Call via Model Ladder with automatic failure cooldowns
             from app.core.model_ladder import call_gemini_ladder, FAST, SMART

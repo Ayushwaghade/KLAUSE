@@ -34,11 +34,17 @@ def get_nvidia_client() -> Optional[any]:
         if api_key:
             try:
                 from openai import OpenAI
+                timeout_s = float(getattr(settings.ai, "nvidia_timeout_seconds", 120.0))
+                max_retries = int(getattr(settings.ai, "nvidia_max_retries", 0))
                 _shared_nvidia_client = OpenAI(
                     base_url=settings.ai.nvidia_base_url,
-                    api_key=api_key
+                    api_key=api_key,
+                    timeout=timeout_s,
+                    max_retries=max_retries,
                 )
-                logger.info("Shared NVIDIA OpenAI Client successfully created.")
+                logger.info(
+                    f"Shared NVIDIA OpenAI Client successfully created (timeout={timeout_s}s, max_retries={max_retries})."
+                )
             except Exception as e:
                 logger.error(f"Failed to create shared NVIDIA client: {e}")
     return _shared_nvidia_client

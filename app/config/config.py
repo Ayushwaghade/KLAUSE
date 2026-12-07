@@ -17,6 +17,8 @@ class AISettings(BaseModel):
     gemini_model: str = "gemini-3.1-flash-lite-preview"
     nvidia_model: str = "nvidia/nemotron-3.5-lightning-30b-a3b"
     nvidia_base_url: str = "https://integrate.api.nvidia.com/v1"
+    nvidia_timeout_seconds: float = 120.0
+    nvidia_max_retries: int = 0
     embedding_model: str = "models/embedding-001"
     max_tokens: int = 8192
     max_steps: int = 10
