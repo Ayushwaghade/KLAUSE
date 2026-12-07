@@ -86,16 +86,31 @@ def test_app_opener_blocks_unlisted(mock_settings):
     res = open_application("chrome")
     assert "not in the allowed applications list" in res
 
+@patch("app.tools.app_tools._confirm_app_launch", return_value=True)
+@patch("app.tools.app_tools._get_visible_titles", return_value=set())
 @patch("subprocess.Popen")
 @patch("os.startfile", create=True)
 @patch("app.tools.app_tools.settings")
-def test_app_opener_launches_allowed(mock_settings, mock_startfile, mock_popen):
+def test_app_opener_launches_allowed(mock_settings, mock_startfile, mock_popen, _mock_titles, _mock_confirm):
     """
-    Verify open_application launches whitelisted apps correctly.
+    Verify open_application launches whitelisted apps correctly when confirmed.
     """
     mock_settings.allowed_applications = {"notepad": "notepad.exe"}
     res = open_application("notepad")
     assert "Successfully launched" in res
+
+
+@patch("app.tools.app_tools._confirm_app_launch", return_value=False)
+@patch("app.tools.app_tools._get_visible_titles", return_value=set())
+@patch("subprocess.Popen")
+@patch("os.startfile", create=True)
+@patch("app.tools.app_tools.settings")
+def test_app_opener_unconfirmed_not_treated_as_success(mock_settings, mock_startfile, mock_popen, _mock_titles, _mock_confirm):
+    from app.core.dispatcher import Dispatcher
+    mock_settings.allowed_applications = {"notepad": "notepad.exe"}
+    obs = Dispatcher().execute("open_application", {"app_key": "notepad"})
+    assert obs.success is False
+    assert "launched but not confirmed" in obs.error.lower()
 
 # --- Window Manager Tests ---
 

@@ -703,13 +703,68 @@ def page_fill_and_submit(
 
         # Wait briefly if a submit clicked and triggered navigation/toast
         if submitted:
+            before_url = res.get("url", "")
             time.sleep(1.0)
+            submit_arg_js = json.dumps(clean_submit or "")
+            post_js = f"""() => {{
+                const isVis = (el) => {{
+                    if (!el) return false;
+                    const st = window.getComputedStyle(el);
+                    if (!st || st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0') return false;
+                    const r = el.getBoundingClientRect();
+                    return r.width > 0 && r.height > 0;
+                }};
+                const errors = [];
+                document.querySelectorAll('[aria-invalid="true"], input:invalid, textarea:invalid, select:invalid').forEach(el => {{
+                    if (!isVis(el)) return;
+                    const msg = el.validationMessage || el.getAttribute('aria-errormessage') || 'Invalid or required field';
+                    const lbl = el.getAttribute('aria-label') || el.name || el.id || 'field';
+                    errors.push(lbl + ': ' + msg);
+                }});
+                document.querySelectorAll('[role="alert"], .error, .error-message, .invalid-feedback, .field-error').forEach(el => {{
+                    if (!isVis(el)) return;
+                    const txt = (el.innerText || '').trim();
+                    if (txt && txt.length <= 200) errors.push(txt);
+                }});
+                const composeStillOpen = !!(
+                    window.location.href.includes('?compose=') ||
+                    Array.from(document.querySelectorAll('[role="dialog"]')).some(d =>
+                        isVis(d) && d.querySelector('[aria-label*="Send" i], [aria-label*="Recipients" i], [name="to"], [aria-label*="Subject" i]')
+                    )
+                );
+                const submitNeedle = {submit_arg_js}.toLowerCase();
+                let formStillPresent = false;
+                if (submitNeedle) {{
+                    const btns = Array.from(document.querySelectorAll('button, input[type="submit"], [role="button"]')).filter(isVis);
+                    const matchedBtn = btns.find(b => (b.innerText || b.value || b.getAttribute('aria-label') || '').toLowerCase().includes(submitNeedle));
+                    if (matchedBtn && matchedBtn.closest('form, [role="dialog"]')) {{
+                        formStillPresent = true;
+                    }}
+                }}
+                return {{
+                    url: window.location.href,
+                    title: document.title,
+                    text: (document.body?.innerText || '').slice(0, 600),
+                    validationErrors: Array.from(new Set(errors)).slice(0, 5),
+                    composeStillOpen,
+                    formStillPresent
+                }};
+            }}"""
             try:
-                post = _eval_js(
-                    "() => ({ url: window.location.href, title: document.title, text: (document.body?.innerText || '').slice(0, 600) })"
-                )
+                post = _eval_js(post_js)
             except Exception:
                 post = {}
+            if isinstance(post, dict):
+                val_errors = post.get("validationErrors") or []
+                compose_open = bool(post.get("composeStillOpen", False))
+                form_present = bool(post.get("formStillPresent", False))
+                post_url = post.get("url", before_url)
+                if val_errors:
+                    return f"Error: Form submission failed validation: {'; '.join(str(e) for e in val_errors)}"
+                if compose_open:
+                    return "Error: Form/compose dialog is still open after clicking submit; submission could not be confirmed."
+                if form_present and post_url == before_url:
+                    return "Error: Form remained present on the same URL after clicking submit; submission could not be confirmed."
         else:
             post = {}
 

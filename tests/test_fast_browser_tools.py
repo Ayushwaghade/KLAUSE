@@ -95,6 +95,52 @@ def test_navigate_tab_retries_once_on_detach():
     assert mock_call.call_count == 2
 
 
+def test_page_fill_and_submit_fails_on_validation_error_or_open_compose():
+    from app.core.dispatcher import Dispatcher
+
+    def fake_validation_fail(server_name, raw_tool_name, arguments=None, **kwargs):
+        if raw_tool_name == "browser_evaluate":
+            fn = arguments["function"]
+            if "validationErrors" in fn:
+                return (
+                    '### Result\n'
+                    '{"url": "https://example.test/form", "title": "Form", "text": "Required", '
+                    '"validationErrors": ["email: Please fill out this field."], '
+                    '"composeStillOpen": false, "formStillPresent": true}'
+                )
+            return '### Result\n{"filled": ["#name"], "missing": [], "submitted": true, "url": "https://example.test/form", "title": "Form"}'
+        return ""
+
+    with patch("app.tools.fast_browser_tools.mcp_manager.get_status", return_value={"playwright": {"status": "connected"}}), \
+         patch("app.tools.fast_browser_tools.mcp_manager.call_tool", side_effect=fake_validation_fail), \
+         patch("app.tools.fast_browser_tools.time.sleep"):
+        obs = Dispatcher().execute("page_fill_and_submit", {"fields": {"#name": "Alice"}, "submit_selector": "Submit"})
+    assert obs.success is False
+    assert "validation" in obs.error.lower()
+
+    def fake_compose_open(server_name, raw_tool_name, arguments=None, **kwargs):
+        if raw_tool_name == "browser_evaluate":
+            fn = arguments["function"]
+            if "composeStillOpen" in fn:
+                return (
+                    '### Result\n'
+                    '{"url": "https://mail.google.com/mail/u/0/#inbox?compose=new", "title": "Inbox", "text": "Send", '
+                    '"validationErrors": [], "composeStillOpen": true, "formStillPresent": true}'
+                )
+            return '### Result\n{"filled": ["Subject"], "missing": [], "submitted": true, "url": "https://mail.google.com/mail/u/0/#inbox?compose=new", "title": "Inbox"}'
+        return ""
+
+    with patch("app.tools.fast_browser_tools.mcp_manager.get_status", return_value={"playwright": {"status": "connected"}}), \
+         patch("app.tools.fast_browser_tools.mcp_manager.call_tool", side_effect=fake_compose_open), \
+         patch("app.tools.fast_browser_tools.time.sleep"):
+        obs2 = Dispatcher().execute("page_fill_and_submit", {"fields": {"Subject": "Hi"}, "submit_selector": "Send"})
+    assert obs2.success is False
+    assert "compose" in obs2.error.lower()
+
+    from app.core.brain import SHORTCUT_SAFE
+    assert "page_fill_and_submit" not in SHORTCUT_SAFE
+
+
 def test_brain_group_filtering_never_leaks_legacy_browser_when_mcp_active():
     brain = Brain()
     groups = ["browser", "vision", "core"]
