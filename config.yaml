@@ -24,7 +24,7 @@ memory:
   mongo_uri: mongodb://localhost:27017/
   mongo_db: klause
   chroma_path: ./data/chroma
-  max_conversation_history: 100
+  max_conversation_history: 15
 voice:
   enabled: true
   mode: live

@@ -238,3 +238,50 @@ def test_repeat_call_breaker_blocks_failed_retry_and_third_identical_call():
     assert "REPEAT_BLOCKED" in (observations_seen[1]["error"] or "")
     assert observations_seen[4]["success"] is False
     assert "REPEAT_BLOCKED" in (observations_seen[4]["error"] or "")
+
+
+def test_c2_tree_summary_history_repeats_and_gated_disposition(tmp_path):
+    from app.config.config import AppConfig
+    from app.core.brain import Brain
+
+    cfg = AppConfig.load_config("config.yaml")
+    assert 12 <= cfg.memory.max_conversation_history <= 15
+
+    # 1. Tree + symbol summary replaces raw dump and keeps size compact
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg" / "mod.py").write_text(
+        "class Worker:\n    def run(self):\n        return 'SECRET_BODY_NOT_DUMPED'\n\ndef helper():\n    pass\n",
+        encoding="utf-8",
+    )
+    with patch("app.core.brain.get_gemini_client", return_value=MagicMock()):
+        brain = Brain(dispatcher=MagicMock())
+    ctx = brain._get_codebase_context(str(tmp_path))
+    assert "mod.py" in ctx
+    assert "class Worker(run)" in ctx
+    assert "def helper()" in ctx
+    assert "SECRET_BODY_NOT_DUMPED" not in ctx
+    assert "read_file" in ctx
+
+    # 2. Repeats like "try again" stay in history + non-coding task omits coding disposition directives
+    captured_prompts = []
+
+    def fake_llm(prompt, enforce_json=True):
+        captured_prompts.append(prompt)
+        return '{"thought":"Done","action":"FINAL","params":{},"response":"Ok"}'
+
+    mock_mgr = MagicMock()
+    mock_mgr.get_conversation_history.return_value = [
+        {"role": "user", "content": "try again"},
+        {"role": "assistant", "content": "Failed earlier."},
+    ]
+    brain.is_connected = True
+    with patch("app.core.brain.get_memory_manager", return_value=mock_mgr), \
+         patch.object(brain, "_maybe_load_relevant_skill", return_value=""), \
+         patch.object(brain, "_generate_text_or_json", side_effect=fake_llm):
+        brain.think("try again", session_id="repeat_hist_sess")
+        brain.think("edit the python file", session_id="coding_disp_sess")
+
+    assert len(captured_prompts) == 2
+    assert "User: try again" in captured_prompts[0]
+    assert "PART 6 — DISPOSITION DIRECTIVES" not in captured_prompts[0]
+    assert "PART 6 — DISPOSITION DIRECTIVES" in captured_prompts[1]

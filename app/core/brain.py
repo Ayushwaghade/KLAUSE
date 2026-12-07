@@ -818,8 +818,6 @@ class Brain:
             if past_messages:
                 past_history_str = "Previous Conversation Turns:\n"
                 for msg in past_messages:
-                    if msg["role"] == "user" and msg["content"] == user_input:
-                        continue
                     role_lbl = "User" if msg["role"] == "user" else "KLAUSE"
                     past_history_str += f"{role_lbl}: {msg['content']}\n"
                 past_history_str += "\n"
@@ -1011,73 +1009,78 @@ class Brain:
             from app.config.disposition import DispositionConfig
             disp = DispositionConfig.load_from_workspace(context.current_project_path)
 
-            # Build detailed disposition prompt directives (addressing user comment "make the prompts more detailed")
-            disp_block_str = (
-                f"════════════════════════════════════════════════════════════\n"
-                f"PART 6 — DISPOSITION DIRECTIVES (Stable Dispositions)\n"
-                f"════════════════════════════════════════════════════════════\n\n"
-                f"You are strictly configured with the following stable engineering preferences and behaviors. "
-                f"You must apply them consistently to all actions and reasoning steps:\n\n"
-                
-                f"1. ENGINEERING & CODING PHILOSOPHY: You prefer '{disp.style.code_philosophy}'.\n"
+            # Build detailed disposition coding directives ONLY for explicit coding/file/complex tasks
+            is_coding_or_file_task = (
+                (bool({"terminal", "filesystem"} & set(active_groups)) and len(active_groups) < 8)
+                or is_complex
             )
-            if disp.style.code_philosophy == "explicit_over_clever":
-                disp_block_str += (
-                    f"   → Actionable Directive: Write clean, legible, self-documenting code. Prefer simple structures, explicit variable names, "
-                    f"and linear flow. Avoid complex one-liners, code golfer techniques, or obscure language syntax (like dense list comprehensions, "
-                    f"magic helper functions, or implicit decorators) unless there is a critical, proven performance benefit.\n\n"
+            disp_block_str = ""
+            if is_coding_or_file_task:
+                disp_block_str = (
+                    f"════════════════════════════════════════════════════════════\n"
+                    f"PART 6 — DISPOSITION DIRECTIVES (Stable Dispositions)\n"
+                    f"════════════════════════════════════════════════════════════\n\n"
+                    f"You are strictly configured with the following stable engineering preferences and behaviors. "
+                    f"You must apply them consistently to all actions and reasoning steps:\n\n"
+                    f"1. ENGINEERING & CODING PHILOSOPHY: You prefer '{disp.style.code_philosophy}'.\n"
                 )
-            else:  # clever_hacks
-                disp_block_str += (
-                    f"   → Actionable Directive: Optimize for compactness, efficiency, and expert language features. Use advanced features, "
-                    f"decorators, concise comprehension syntaxes, and clever algorithms when it reduces line volume and looks elegant to seasoned experts.\n\n"
-                )
+                if disp.style.code_philosophy == "explicit_over_clever":
+                    disp_block_str += (
+                        f"   → Actionable Directive: Write clean, legible, self-documenting code. Prefer simple structures, explicit variable names, "
+                        f"and linear flow. Avoid complex one-liners, code golfer techniques, or obscure language syntax (like dense list comprehensions, "
+                        f"magic helper functions, or implicit decorators) unless there is a critical, proven performance benefit.\n\n"
+                    )
+                else:  # clever_hacks
+                    disp_block_str += (
+                        f"   → Actionable Directive: Optimize for compactness, efficiency, and expert language features. Use advanced features, "
+                        f"decorators, concise comprehension syntaxes, and clever algorithms when it reduces line volume and looks elegant to seasoned experts.\n\n"
+                    )
 
-            disp_block_str += f"2. FORMATTING & STYLE STRICTNESS: '{disp.style.formatting_strictness}'.\n"
-            if disp.style.formatting_strictness == "strict":
-                disp_block_str += (
-                    f"   → Actionable Directive: Enforce flawless compliance with language conventions (PEP-8 for Python, linting rules, type hint completeness). "
-                    f"Refuse to commit or finish code that contains styling, indentation, or convention errors. Fix formatting before finalizing any files.\n\n"
-                )
-            elif disp.style.formatting_strictness == "balanced":
-                disp_block_str += (
-                    f"   → Actionable Directive: Ensure code is clean and properly formatted, but do not block execution over minor aesthetic styles "
-                    f"unless they lead to bugs or violate core formatting guidelines.\n\n"
-                )
-            else:  # lax
-                disp_block_str += (
-                    f"   → Actionable Directive: Prioritize functional execution over aesthetic code formatting. Standard indentation is required, "
-                    f"but do not waste steps refactoring code just to comply with cosmetic style rules.\n\n"
-                )
+                disp_block_str += f"2. FORMATTING & STYLE STRICTNESS: '{disp.style.formatting_strictness}'.\n"
+                if disp.style.formatting_strictness == "strict":
+                    disp_block_str += (
+                        f"   → Actionable Directive: Enforce flawless compliance with language conventions (PEP-8 for Python, linting rules, type hint completeness). "
+                        f"Refuse to commit or finish code that contains styling, indentation, or convention errors. Fix formatting before finalizing any files.\n\n"
+                    )
+                elif disp.style.formatting_strictness == "balanced":
+                    disp_block_str += (
+                        f"   → Actionable Directive: Ensure code is clean and properly formatted, but do not block execution over minor aesthetic styles "
+                        f"unless they lead to bugs or violate core formatting guidelines.\n\n"
+                    )
+                else:  # lax
+                    disp_block_str += (
+                        f"   → Actionable Directive: Prioritize functional execution over aesthetic code formatting. Standard indentation is required, "
+                        f"but do not waste steps refactoring code just to comply with cosmetic style rules.\n\n"
+                    )
 
-            disp_block_str += "3. PROACTIVE INITIATIVES & BEHAVIORS:\n"
-            if disp.proactivity.flag_code_smells:
-                disp_block_str += (
-                    f"   - [ENABLED] Flag Code Smells: As you read, modify, or create files, proactively scan for anti-patterns "
-                    f"(like duplicated logic, tight coupling, dangerous exception swallowing, or missing security boundaries). "
-                    f"List these smells constructively in your thought logs and suggest specific refactors to {self.user_name}.\n"
-                )
-            else:
-                disp_block_str += "   - [DISABLED] Flag Code Smells: Focus strictly on the goal asked. Do not point out general code smells.\n"
+                disp_block_str += "3. PROACTIVE INITIATIVES & BEHAVIORS:\n"
+                if disp.proactivity.flag_code_smells:
+                    disp_block_str += (
+                        f"   - [ENABLED] Flag Code Smells: As you read, modify, or create files, proactively scan for anti-patterns "
+                        f"(like duplicated logic, tight coupling, dangerous exception swallowing, or missing security boundaries). "
+                        f"List these smells constructively in your thought logs and suggest specific refactors to {self.user_name}.\n"
+                    )
+                else:
+                    disp_block_str += "   - [DISABLED] Flag Code Smells: Focus strictly on the goal asked. Do not point out general code smells.\n"
 
-            if disp.proactivity.suggest_unit_tests:
-                disp_block_str += (
-                    f"   - [ENABLED] Suggest Unit Tests: When editing core project logic, functions, or endpoints, "
-                    f"evaluate if the logic is covered by unit tests. If missing or altered, proactively suggest adding, "
-                    f"modifying, or executing unit tests to verify stability, but do not write them without {self.user_name}'s approval.\n"
-                )
-            else:
-                disp_block_str += "   - [DISABLED] Suggest Unit Tests: Do not suggest unit tests unless explicitly requested.\n"
+                if disp.proactivity.suggest_unit_tests:
+                    disp_block_str += (
+                        f"   - [ENABLED] Suggest Unit Tests: When editing core project logic, functions, or endpoints, "
+                        f"evaluate if the logic is covered by unit tests. If missing or altered, proactively suggest adding, "
+                        f"modifying, or executing unit tests to verify stability, but do not write them without {self.user_name}'s approval.\n"
+                    )
+                else:
+                    disp_block_str += "   - [DISABLED] Suggest Unit Tests: Do not suggest unit tests unless explicitly requested.\n"
 
-            if disp.proactivity.explain_architectural_decisions:
-                disp_block_str += (
-                    f"   - [ENABLED] Explain Architectural Decisions: When introducing changes, briefly (1 sentence) explain the architectural "
-                    f"rationale in your thoughts and responses, highlighting why this structural design is preferred (e.g. modularity, dependency decoupling).\n"
-                )
-            else:
-                disp_block_str += "   - [DISABLED] Explain Architectural Decisions: Keep structural notes minimal. Just make the changes.\n"
+                if disp.proactivity.explain_architectural_decisions:
+                    disp_block_str += (
+                        f"   - [ENABLED] Explain Architectural Decisions: When introducing changes, briefly (1 sentence) explain the architectural "
+                        f"rationale in your thoughts and responses, highlighting why this structural design is preferred (e.g. modularity, dependency decoupling).\n"
+                    )
+                else:
+                    disp_block_str += "   - [DISABLED] Explain Architectural Decisions: Keep structural notes minimal. Just make the changes.\n"
 
-            disp_block_str += "\nAlways respect the boundary between soft preferences (this configuration) and hard rules (rules.md).\n\n"
+                disp_block_str += "\nAlways respect the boundary between soft preferences (this configuration) and hard rules (rules.md).\n\n"
 
             # Define KLAUSE personality prompts based on loaded disposition configuration
             personality = disp.personality.tone
@@ -1694,9 +1697,8 @@ class Brain:
         if self.provider == "nvidia" and context.current_project_path:
             codebase_warning = (
                 "IMPORTANT CONTEXT DIRECTIVE:\n"
-                "KLAUSE already has direct visibility over all codebase files in its context prompt. "
-                "DO NOT include any file-reading or directory-listing steps (like fs_list_dir, read_file). "
-                "The codebase is already available for analysis. Go directly to analyzing it and writing the report/document!\n\n"
+                "KLAUSE already has a workspace directory tree and symbol summary in context. "
+                "Skip redundant root directory listings, and use 'read_file' on specific files when you need exact implementation details.\n\n"
             )
 
         plan_prompt = (
@@ -1839,16 +1841,45 @@ class Brain:
                 return f"\n\nLOADED EXPERT SKILL — {clean_result}:\n{skill_text}\n\n"
         return ""
 
+    def _summarize_file_symbols(self, file_path: str, ext: str, file_size: int) -> str:
+        """Extracts a compact symbol summary (classes/functions for Python; short header note otherwise)."""
+        if ext == ".py" and file_size <= 102400:
+            import ast
+            try:
+                with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
+                    src = f.read()
+                tree = ast.parse(src)
+                syms = []
+                for node in tree.body:
+                    if isinstance(node, ast.ClassDef):
+                        methods = [
+                            m.name for m in node.body
+                            if isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef)) and not m.name.startswith("_")
+                        ][:6]
+                        m_str = f"({', '.join(methods)})" if methods else ""
+                        syms.append(f"class {node.name}{m_str}")
+                    elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        syms.append(f"def {node.name}()")
+                if syms:
+                    joined = ", ".join(syms[:12])
+                    if len(syms) > 12:
+                        joined += f", +{len(syms) - 12} more"
+                    return f" -> {joined}"
+            except Exception:
+                return ""
+        return f" ({file_size}B)"
+
     def _get_codebase_context(self, project_path: str) -> str:
         """
-        Scans the active project workspace and returns a concatenated markdown
-        string of all text files in the project. Includes safety truncation limit.
+        Scans the active project workspace and returns a compact directory tree +
+        symbol summary (never raw file dumps or secrets), capped in size so the
+        model reads specific files on demand via read_file.
         """
         if self._cached_codebase_context is not None:
             return self._cached_codebase_context
 
         import os
-        logger.info(f"📂 Codebase Context: Scanning project workspace at '{project_path}'...")
+        logger.info(f"📂 Codebase Context: Building directory tree & symbol summary for '{project_path}'...")
         
         ignored_dirs = {
             ".git", "venv", ".venv", "__pycache__", "node_modules", "data", "logs", 
@@ -1863,17 +1894,22 @@ class Brain:
             re.IGNORECASE,
         )
         
-        context_blocks = []
+        summary_lines = []
         total_chars = 0
-        char_limit = 1000000  # ~250k-300k tokens
+        char_limit = 24000
         
         # Also ignore the session folder if it's inside the project path
         session_folder = getattr(context, "session_data_folder", None)
         abs_session_folder = os.path.abspath(session_folder) if session_folder else None
         
         for root, dirs, files in os.walk(project_path):
-            # Prune ignored directories in-place to avoid walking down them
-            dirs[:] = [d for d in dirs if d not in ignored_dirs]
+            # Prune ignored directories in-place and sort deterministically
+            dirs[:] = sorted(d for d in dirs if d not in ignored_dirs)
+            files.sort()
+
+            rel_dir = os.path.relpath(root, project_path)
+            dir_header = "./" if rel_dir == "." else f"{rel_dir.replace(os.sep, '/')}/"
+            dir_entries = []
             
             for file in files:
                 file_lower = file.lower()
@@ -1898,43 +1934,29 @@ class Brain:
                     
                 try:
                     file_size = os.path.getsize(file_path)
-                    # Skip files larger than 100KB to be safe
-                    if file_size > 102400:
-                        continue
-                        
-                    # Skip large doc/txt files (>10KB) to prevent huge context upload latency
-                    if (ext == ".md" or ext == ".txt") and file_size > 10240:
-                        continue
-                        
-                    with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
-                        content = f.read()
-                        
-                    rel_path = os.path.relpath(file_path, project_path)
-                    block = f"### File: {rel_path}\n```python\n{content}\n```\n\n"
-                    context_blocks.append(block)
-                    total_chars += len(block)
-                    
-                    if total_chars >= char_limit:
-                        context_blocks.append("### [TRUNCATED: Remaining project files omitted due to context size limit]\n")
-                        break
+                    sym = self._summarize_file_symbols(file_path, ext, file_size)
+                    dir_entries.append(f"  - {file}{sym}")
                 except Exception as e:
-                    logger.debug(f"Failed to read file {file_path} for codebase context: {e}")
-            
-            if total_chars >= char_limit:
-                break
+                    logger.debug(f"Failed to inspect file {file_path} for codebase summary: {e}")
+
+            if dir_entries:
+                block = f"{dir_header}\n" + "\n".join(dir_entries) + "\n"
+                if total_chars + len(block) > char_limit:
+                    summary_lines.append("[TRUNCATED: Remaining workspace entries omitted due to context size cap]\n")
+                    break
+                summary_lines.append(block)
+                total_chars += len(block)
                 
-        if context_blocks:
-            logger.info(f"✅ Codebase Context: Read {len(context_blocks)} files ({total_chars} characters) successfully.")
+        if summary_lines:
+            logger.info(f"✅ Codebase Context: Built tree & symbol summary ({total_chars} chars).")
             self._cached_codebase_context = (
                 "════════════════════════════════════════════════════════════\n"
-                "PART 8 — COMPLETE WORKSPACE CODEBASE CONTEXT\n"
+                "PART 8 — WORKSPACE DIRECTORY TREE & SYMBOL SUMMARY\n"
                 "════════════════════════════════════════════════════════════\n\n"
-                "CRITICAL CODEBASE VISIBILITY DIRECTIVE (READ THIS FIRST):\n"
-                "1. COMPLETE ZERO-SHOT AWARENESS: You are currently injected with the entire project codebase workspace context below. You have direct, immediate, and 100% complete visibility over all these project files.\n"
-                "2. REDUNDANT TOOL BLOCK: DO NOT call 'fs_list_dir' to see the directories, and DO NOT call 'read_file' to read any files that are listed below. You already have their exact, real-time file contents in this prompt. Calling read_file or list_dir for these files is an absolute waste of steps, API tokens, and time.\n"
-                "3. IMMEDIATE ANALYSIS: Read the codebase files directly from the context below in Step 1. Formulate your complete engineering plan, code changes, or document synthesis in your first Thought, and execute the actual goal (like calling write_file to save the report/code) immediately without intermediate reads.\n"
-                "4. FILE SYNTHESIS DIRECTIVE: If the user requests a report, code file, or document, use this context to write a highly detailed, professional, and fully resolved output. Do not output placeholders or short summaries. Deliver complete, production-ready work.\n\n"
-                f"{''.join(context_blocks)}\n"
+                "WORKSPACE NAVIGATION DIRECTIVE:\n"
+                "Below is a compact tree and top-level symbol index of the active project. "
+                "Use `read_file` on specific file paths whenever you need full source details before editing or answering.\n\n"
+                f"{''.join(summary_lines)}\n"
             )
             return self._cached_codebase_context
         logger.warning(f"⚠️ Codebase Context: No matching codebase files found in '{project_path}'.")

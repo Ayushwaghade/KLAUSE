@@ -36,7 +36,7 @@ class MemorySettings(BaseModel):
     mongo_uri: str = "mongodb://localhost:27017/"
     mongo_db: str = "klause"
     chroma_path: str = "./data/chroma"
-    max_conversation_history: int = 50
+    max_conversation_history: int = 15
 
 class LiveTyperSettings(BaseModel):
     hotkey: str = "ctrl+shift+v"
