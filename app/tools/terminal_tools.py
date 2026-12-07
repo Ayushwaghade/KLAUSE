@@ -1,9 +1,11 @@
 import subprocess
 import os
 import datetime
+import uuid
 from loguru import logger
 from app.tools.base import tool
 from app.core.context import context
+from app.config.config import settings
 
 MAX_OUTPUT_LENGTH = 4000
 BLOCKLIST = ["rm -rf /", "format c:", "del /s", "del /f", "rmdir /s", "mkfs", "dd if="]
@@ -106,25 +108,46 @@ def run_terminal_command_async(command: str) -> str:
         return "Error: Command blocked due to security restrictions (high-risk pattern detected)."
 
     logger.info(f"Terminal Tool: Running command asynchronously: {command} in CWD: {cwd}")
+    log_fh = None
+    log_path = None
     try:
-        # Start background process
+        logs_dir = getattr(getattr(settings, "paths", None), "logs", None)
+        if logs_dir:
+            os.makedirs(logs_dir, exist_ok=True)
+            log_path = os.path.join(logs_dir, f"async_cmd_{uuid.uuid4().hex[:8]}.log")
+            log_fh = open(log_path, "w", encoding="utf-8", errors="replace")
+        stdout_target = log_fh if log_fh is not None else subprocess.DEVNULL
+        stderr_target = subprocess.STDOUT if log_fh is not None else subprocess.DEVNULL
+
+        # Start background process without undrained PIPEs (prevents 64KB deadlock)
         process = subprocess.Popen(
             command,
             shell=True,
             cwd=cwd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True
+            stdout=stdout_target,
+            stderr=stderr_target,
         )
+        if log_fh is not None:
+            try:
+                log_fh.close()
+            except Exception:
+                pass
         pid = process.pid
         running_processes[pid] = {
             "process": process,
             "command": command,
-            "started_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            "started_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "log_file": log_path,
         }
         logger.info(f"Command launched in background with PID: {pid}")
-        return f"Observation: Command successfully started in background with PID: {pid}."
+        log_note = f" Output logged to '{log_path}'." if log_path else ""
+        return f"Observation: Command successfully started in background with PID: {pid}.{log_note}"
     except Exception as e:
+        if log_fh is not None:
+            try:
+                log_fh.close()
+            except Exception:
+                pass
         logger.error(f"Failed to launch command in background: {e}")
         return f"Error: Failed to run background command: {e}"
 
@@ -182,13 +205,24 @@ def kill_running_command(pid: int) -> str:
     try:
         info = running_processes[pid]
         proc = info["process"]
-        # Terminate process tree
-        proc.terminate()
-        # Wait up to 2 seconds for clean exit, otherwise force kill
-        try:
-            proc.wait(timeout=2)
-        except subprocess.TimeoutExpired:
-            proc.kill()
+        if os.name == "nt":
+            # Kill entire Windows cmd.exe + child process tree
+            try:
+                subprocess.run(
+                    ["taskkill", "/PID", str(pid), "/T", "/F"],
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                )
+            except Exception as tk_err:
+                logger.debug(f"taskkill fallback to proc.terminate for PID {pid}: {tk_err}")
+
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                proc.kill()
             
         del running_processes[pid]
         return f"Observation: Process with PID {pid} has been terminated."

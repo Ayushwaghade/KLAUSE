@@ -156,3 +156,29 @@ def test_run_terminal_command_nonzero_exit_reports_error_with_stdout(mock_run):
     assert "exit code 2" in obs.error.lower()
     assert "fatal error details" in obs.error
     assert "partial stdout" in obs.error
+
+
+@patch("subprocess.Popen")
+def test_run_terminal_command_async_uses_no_pipes_and_kill_uses_taskkill(mock_popen, tmp_path):
+    from app.config.config import settings
+
+    context.current_project_path = str(tmp_path)
+    mock_proc = MagicMock()
+    mock_proc.pid = 43210
+    mock_proc.poll.return_value = 0
+    mock_popen.return_value = mock_proc
+
+    with patch.object(settings.paths, "logs", str(tmp_path / "logs")):
+        res = run_terminal_command_async("python -m http.server 8000")
+
+    assert "PID: 43210" in res
+    _, kwargs = mock_popen.call_args
+    assert kwargs["stdout"] != subprocess.PIPE
+    assert kwargs["stderr"] != subprocess.PIPE
+
+    with patch("os.name", "nt"), patch("subprocess.run") as mock_run:
+        kill_res = kill_running_command(43210)
+
+    assert "terminated" in kill_res.lower()
+    mock_run.assert_called_once()
+    assert mock_run.call_args[0][0] == ["taskkill", "/PID", "43210", "/T", "/F"]
