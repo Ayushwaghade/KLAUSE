@@ -1,18 +1,25 @@
 import os
+from typing import Optional
 import chromadb
 from chromadb.api.types import EmbeddingFunction, Documents, Embeddings
 from google import genai
 from loguru import logger
 from app.config.config import settings
 
+
+class EmbeddingUnavailableError(RuntimeError):
+    """Raised when Gemini embeddings cannot be generated cleanly."""
+
+
 class GeminiEmbeddingFunction(EmbeddingFunction):
-    """Custom embedding function utilizing Gemini models/text-embedding-004 API."""
+    """Custom embedding function utilizing Gemini embedding API."""
+
     def __init__(self):
-        self.api_key = os.environ.get("GEMINI_API_KEY")
+        self.api_key = os.environ.get("GEMINI_API_KEY") or getattr(settings, "gemini_api_key", None)
         self.client = None
         if self.api_key:
             try:
-                self.client = genai.Client()
+                self.client = genai.Client(api_key=self.api_key)
             except Exception as e:
                 logger.warning(f"Failed to instantiate Gemini Client for embeddings: {e}")
         self.model = "models/text-embedding-004"
@@ -21,9 +28,8 @@ class GeminiEmbeddingFunction(EmbeddingFunction):
 
     def __call__(self, input: Documents) -> Embeddings:
         if not self.client:
-            logger.warning("Gemini Client not connected. Returning empty placeholder embeddings.")
-            return [[0.0] * 768 for _ in input]
-            
+            raise EmbeddingUnavailableError("Gemini Client not connected; embeddings unavailable.")
+
         embeddings = []
         try:
             for text in input:
@@ -31,13 +37,14 @@ class GeminiEmbeddingFunction(EmbeddingFunction):
                     model=self.model,
                     contents=text
                 )
-                if res and res.embeddings:
+                if res and res.embeddings and res.embeddings[0].values:
                     embeddings.append(res.embeddings[0].values)
                 else:
-                    embeddings.append([0.0] * 768)
+                    raise EmbeddingUnavailableError("Gemini embed_content returned empty embeddings.")
+        except EmbeddingUnavailableError:
+            raise
         except Exception as e:
-            logger.error(f"Gemini embedding generation failed: {e}")
-            return [[0.0] * 768 for _ in input]
+            raise EmbeddingUnavailableError(f"Gemini embedding generation failed: {e}") from e
         return embeddings
 
 class MockChromaCollection:
@@ -122,21 +129,50 @@ class ChromaStore:
             ids=[research_id]
         )
 
-    def query_notes(self, query: str, limit: int = 5) -> list:
-        logger.debug(f"Querying ChromaDB 'notes' with semantic search: {query}")
-        results = self.notes_collection.query(
-            query_texts=[query],
-            n_results=limit
-        )
-        return self._format_results(results, "note")
+    def is_mock_mode(self) -> bool:
+        return isinstance(self.notes_collection, MockChromaCollection)
 
-    def query_research(self, query: str, limit: int = 5) -> list:
-        logger.debug(f"Querying ChromaDB 'research' with semantic search: {query}")
-        results = self.research_collection.query(
-            query_texts=[query],
-            n_results=limit
+    def embed_query(self, query: str) -> Optional[list]:
+        """Embeds a single query string once so callers can reuse it across collections."""
+        if not hasattr(self, "emb_fn") or self.emb_fn is None or not getattr(self.emb_fn, "client", None):
+            return None
+        try:
+            vectors = self.emb_fn([query])
+            if vectors is not None and len(vectors) > 0 and len(vectors[0]) > 0:
+                return [float(x) for x in vectors[0]]
+        except Exception as e:
+            logger.warning(f"Query embedding failed ({e}); skipping semantic vector search.")
+        return None
+
+    def _query_collection(
+        self,
+        collection,
+        query: str,
+        limit: int,
+        doc_type: str,
+        query_embedding: Optional[list] = None,
+    ) -> list:
+        if isinstance(collection, MockChromaCollection):
+            results = collection.query(query_texts=[query], n_results=limit)
+            return self._format_results(results, doc_type)
+
+        emb = query_embedding if query_embedding is not None else self.embed_query(query)
+        if emb is None:
+            return []
+
+        results = collection.query(
+            query_embeddings=[emb],
+            n_results=limit,
         )
-        return self._format_results(results, "research")
+        return self._format_results(results, doc_type)
+
+    def query_notes(self, query: str, limit: int = 5, query_embedding: Optional[list] = None) -> list:
+        logger.debug(f"Querying ChromaDB 'notes' with semantic search: {query}")
+        return self._query_collection(self.notes_collection, query, limit, "note", query_embedding=query_embedding)
+
+    def query_research(self, query: str, limit: int = 5, query_embedding: Optional[list] = None) -> list:
+        logger.debug(f"Querying ChromaDB 'research' with semantic search: {query}")
+        return self._query_collection(self.research_collection, query, limit, "research", query_embedding=query_embedding)
 
     def _format_results(self, raw_results, doc_type: str) -> list:
         formatted = []

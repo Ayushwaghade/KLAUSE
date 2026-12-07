@@ -125,11 +125,25 @@ class MemoryManager:
     def search_semantic_memories(self, query: str, limit: int = 5) -> list:
         """
         Semantically search both notes and research collections, returned sorted by distance.
+        Embeds the query once and reuses the vector across both collections.
+        When embeddings are unavailable, logs once for the request and returns [].
         """
         logger.info(f"Performing combined semantic search for: {query}")
         try:
-            notes_results = self.chroma.query_notes(query, limit=limit)
-            research_results = self.chroma.query_research(query, limit=limit)
+            is_mock = hasattr(self.chroma, "is_mock_mode") and self.chroma.is_mock_mode()
+            query_embedding = None
+            if not is_mock and hasattr(self.chroma, "embed_query"):
+                query_embedding = self.chroma.embed_query(query)
+                if query_embedding is None:
+                    logger.warning("Embeddings unavailable; skipping RAG semantic search for this request.")
+                    return []
+
+            if query_embedding is not None:
+                notes_results = self.chroma.query_notes(query, limit=limit, query_embedding=query_embedding)
+                research_results = self.chroma.query_research(query, limit=limit, query_embedding=query_embedding)
+            else:
+                notes_results = self.chroma.query_notes(query, limit=limit)
+                research_results = self.chroma.query_research(query, limit=limit)
             
             # Combine and sort by distance (lowest distance is most similar)
             combined = notes_results + research_results
