@@ -20,6 +20,7 @@ class AISettings(BaseModel):
     nvidia_timeout_seconds: float = 120.0
     nvidia_max_retries: int = 0
     confirmation_timeout_seconds: float = 90.0
+    fast_path_nav_timeout_seconds: float = 10.0
     embedding_model: str = "models/embedding-001"
     max_tokens: int = 8192
     max_steps: int = 10

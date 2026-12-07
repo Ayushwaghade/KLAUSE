@@ -628,7 +628,41 @@ class Brain:
                 except Exception:
                     pass
 
-            obs = self.dispatcher.execute(tool_name, params)
+            t_fp_start = time.perf_counter()
+            is_nav_fp = tool_name in ("browser_open", "mcp__playwright__browser_navigate", "desktop_open_url")
+            fp_timeout = float(getattr(settings.ai, "fast_path_nav_timeout_seconds", 10.0))
+
+            if is_nav_fp:
+                def _run_fp():
+                    try:
+                        from app.core.mcp_manager import mcp_manager
+                        mcp_manager.set_call_timeout_override(fp_timeout)
+                    except Exception:
+                        mcp_manager = None
+                    try:
+                        return self.dispatcher.execute(tool_name, params)
+                    finally:
+                        if mcp_manager is not None:
+                            mcp_manager.set_call_timeout_override(None)
+
+                fp_pool = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="FastPathNav")
+                fp_fut = fp_pool.submit(_run_fp)
+                try:
+                    obs = fp_fut.result(timeout=fp_timeout)
+                except concurrent.futures.TimeoutError:
+                    fp_fut.cancel()
+                    obs = ToolObservation(
+                        tool_name=tool_name,
+                        success=False,
+                        result="",
+                        error=f"Fast-path navigation '{tool_name}' timed out after {fp_timeout:.1f}s.",
+                    )
+                finally:
+                    fp_pool.shutdown(wait=False)
+            else:
+                obs = self.dispatcher.execute(tool_name, params)
+
+            t_fp_ms = (time.perf_counter() - t_fp_start) * 1000
 
             if step_callback:
                 try:
@@ -645,11 +679,11 @@ class Brain:
                     pass
 
             if obs.success:
-                logger.info(f"⏱️ [PERF] Fast-path completed in {(time.perf_counter() - t0)*1000:.1f}ms")
+                logger.info(f"⏱️ [PERF] Fast-path '{tool_name}' succeeded in {t_fp_ms:.1f}ms")
                 resp = template.format(result=obs.result)
                 return self._finalize(resp, session_id)
             else:
-                logger.warning(f"Fast-path execution failed: {obs.error}. Falling back to ReAct loop.")
+                logger.warning(f"⏱️ [PERF] Fast-path '{tool_name}' failed in {t_fp_ms:.1f}ms: {obs.error}. Falling back to ReAct loop.")
         
         # Check task continuation
         is_continuation, cont_state = self._check_continuation(user_input, session_id)

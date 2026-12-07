@@ -133,7 +133,12 @@ class MCPManager:
         self._stopping = False
         self._servers: Dict[str, _ServerState] = {}
         self._registry_listeners: List[Callable[[], None]] = []
+        self._timeout_override = threading.local()
         atexit.register(self.stop_all)
+
+    def set_call_timeout_override(self, timeout_seconds: Optional[float]) -> None:
+        """Sets/clears a per-thread timeout cap for the next MCP tool call (e.g. fast-path)."""
+        self._timeout_override.seconds = timeout_seconds
 
     def add_registry_listener(self, callback: Callable[[], None]) -> None:
         """Registers a callback invoked whenever MCP tools register or unregister."""
@@ -492,6 +497,9 @@ class MCPManager:
 
         cfg = state.config
         timeout_s = float(cfg.tool_timeouts.get(raw_tool_name, cfg.timeout_seconds or settings.mcp.default_timeout_seconds))
+        override = getattr(self._timeout_override, "seconds", None)
+        if override is not None:
+            timeout_s = min(timeout_s, float(override))
         args = dict(arguments or {})
         fut: concurrent.futures.Future = concurrent.futures.Future()
         req = _CallRequest(raw_tool_name=raw_tool_name, arguments=args, timeout_seconds=timeout_s, future=fut)

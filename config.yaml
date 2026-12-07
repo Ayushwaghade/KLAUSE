@@ -11,6 +11,7 @@ ai:
   nvidia_timeout_seconds: 120
   nvidia_max_retries: 0
   confirmation_timeout_seconds: 90
+  fast_path_nav_timeout_seconds: 10
   embedding_model: models/embedding-001
   max_tokens: 8192
   max_steps: 30
@@ -116,5 +117,6 @@ mcp:
       - browser_tabs
       - browser_take_screenshot
       - browser_file_upload
+      - browser_handle_dialog
       destructive_tools:
       - browser_file_upload

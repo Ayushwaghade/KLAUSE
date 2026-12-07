@@ -149,3 +149,48 @@ def test_shortcut_safe_single_call():
         assert mock_gemini_client.models.generate_content.call_count == 1
         assert "Site opened successfully." in resp
         assert "[Task complete]" in resp
+
+
+def test_playwright_allowed_tools_includes_browser_handle_dialog():
+    from app.config.config import AppConfig
+    cfg = AppConfig.load_config("config.yaml")
+    pw = cfg.mcp.servers["playwright"]
+    assert "browser_handle_dialog" in pw.allowed_tools
+
+
+def test_fast_path_navigation_timeout_falls_back_quickly_and_logs_timing():
+    import time as _time
+    from loguru import logger
+    from app.config.config import settings
+
+    mock_dispatcher = MagicMock(spec=Dispatcher)
+
+    def slow_nav(_tool_name, _params):
+        _time.sleep(0.35)
+        return ToolObservation(tool_name=_tool_name, success=True, result="late")
+
+    mock_dispatcher.execute.side_effect = slow_nav
+
+    mock_gemini_client = MagicMock()
+    res1 = MagicMock()
+    res1.text = '{"thought": "Fast-path timed out, handled via fallback.", "action": "FINAL", "params": {}, "response": "Fallback done."}'
+    mock_gemini_client.models.generate_content.return_value = res1
+
+    perf_logs = []
+    sink_id = logger.add(lambda m: perf_logs.append(str(m)), level="INFO")
+    try:
+        with patch.object(settings.ai, "provider", "gemini"), \
+             patch.object(settings.ai, "fast_path_nav_timeout_seconds", 0.05), \
+             patch("app.core.brain.genai.Client", return_value=mock_gemini_client):
+            brain = Brain(dispatcher=mock_dispatcher)
+            brain.is_connected = True
+            brain.client = mock_gemini_client
+
+            with patch.object(brain, "_maybe_load_relevant_skill", return_value=""):
+                resp = brain.think("open youtube")
+    finally:
+        logger.remove(sink_id)
+
+    assert "Fallback done." in resp
+    assert mock_gemini_client.models.generate_content.call_count >= 1
+    assert any("Fast-path" in line and "failed in" in line for line in perf_logs)
