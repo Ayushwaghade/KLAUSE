@@ -176,4 +176,7 @@ def test_dispatcher_parameter_filtering():
         
         obs = dispatcher.execute("mock_browser_parse", params)
         assert obs.success is True
-        assert obs.result == "Processed selector 'div#target' with limit 10"
+        assert "Processed selector 'div#target' with limit 10" in obs.result
+        assert "index" in obs.result
+        assert "action" in obs.result
+        assert "document_id" in obs.result

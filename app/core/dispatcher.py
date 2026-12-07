@@ -1,8 +1,25 @@
+import difflib
 import inspect
-from typing import Callable, Dict, Any, Optional
+from typing import Callable, Dict, Any, List, Optional
 from loguru import logger
 from app.tools.base import tool_registry
 from app.models.agent import ToolObservation
+
+
+def _format_dropped_param_hints(dropped_params: List[str], expected_params: List[str]) -> str:
+    """Builds helpful mismatch messages (e.g. \"'textGone' was not recognized; did you mean 'text'?\")."""
+    hints = []
+    for d in dropped_params:
+        matches = difflib.get_close_matches(d, expected_params, n=1, cutoff=0.45)
+        if not matches:
+            # Substring fallback (e.g. 'textGone' contains 'text')
+            sub = [e for e in expected_params if e.lower() in d.lower() or d.lower() in e.lower()]
+            matches = sub[:1]
+        if matches:
+            hints.append(f"'{d}' was not recognized; did you mean '{matches[0]}'?")
+        else:
+            hints.append(f"'{d}' was not recognized")
+    return " ".join(hints)
 
 class Dispatcher:
     def __init__(self, confirm_fn: Optional[Callable[[str], bool]] = None):
@@ -77,28 +94,62 @@ class Dispatcher:
                             )
 
             # Map parameters and filter out unused/hallucinated keyword arguments
-            if getattr(tool_inst, "input_schema", None) is not None:
-                allowed_props = (tool_inst.input_schema.get("properties") or {}).keys()
+            dropped_params: List[str] = []
+            expected_params: List[str] = []
+            missing_required: List[str] = []
+            input_schema = getattr(tool_inst, "input_schema", None)
+            if isinstance(input_schema, dict):
+                props_dict = input_schema.get("properties") or {}
+                expected_params = list(props_dict.keys())
+                required_keys = list(input_schema.get("required") or [])
                 kwargs = {}
                 for name, val in params.items():
-                    if name in allowed_props:
+                    if name in props_dict:
                         kwargs[name] = val
                     else:
+                        dropped_params.append(name)
                         logger.warning(f"Ignored unrecognized parameter '{name}' passed to MCP tool '{tool_name}'.")
+                missing_required = [r for r in required_keys if r not in kwargs]
             else:
                 sig = inspect.signature(tool_inst.func)
                 has_var_keyword = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
-                
+                expected_params = [p for p in sig.parameters if p not in ("confirm_fn", "self")]
+                required_keys = [
+                    p_name
+                    for p_name, p in sig.parameters.items()
+                    if p.default is inspect.Parameter.empty
+                    and p.kind in (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)
+                    and p_name not in ("confirm_fn", "self")
+                ]
+
                 kwargs = {}
                 for name, val in params.items():
                     if name in sig.parameters or has_var_keyword:
                         kwargs[name] = val
                     else:
+                        dropped_params.append(name)
                         logger.warning(f"Ignored unrecognized parameter '{name}' passed to tool '{tool_name}'.")
-                
+
+                missing_required = [r for r in required_keys if r not in kwargs]
                 # Inject confirmation callback if accepted by the tool signature
                 if "confirm_fn" in sig.parameters:
                     kwargs["confirm_fn"] = self.confirm_fn
+
+            if missing_required:
+                missing_str = ", ".join(missing_required)
+                parts = [f"Missing required parameter(s) [{missing_str}] for tool '{tool_name}'."]
+                if dropped_params:
+                    parts.append(_format_dropped_param_hints(dropped_params, expected_params))
+                parts.append(f"Accepted parameters: {expected_params}.")
+                error_msg = " ".join(parts)
+                logger.error(error_msg)
+                context.last_error = error_msg[:200]
+                return ToolObservation(
+                    tool_name=tool_name,
+                    success=False,
+                    result="",
+                    error=error_msg,
+                )
                 
             # If tool is marked as destructive at decorator level, double check confirmation
             if tool_inst.destructive:
@@ -170,6 +221,12 @@ class Dispatcher:
 
             logger.info(f"Tool '{tool_name}' execution succeeded.")
             context.last_tool_used = tool_name
+
+            if dropped_params:
+                dropped_list = ", ".join(dropped_params)
+                hint = _format_dropped_param_hints(dropped_params, expected_params)
+                note = f"[Note: Unrecognized parameter(s) ignored ({dropped_list}). {hint}]"
+                res_str = f"{res_str}\n{note}" if res_str else note
             
             return ToolObservation(
                 tool_name=tool_name,
@@ -179,9 +236,12 @@ class Dispatcher:
             )
             
         except TypeError as te:
-            error_msg = f"Invalid parameters passed to tool '{tool_name}': {te}"
+            parts = [f"Invalid parameters passed to tool '{tool_name}': {te}."]
+            if dropped_params:
+                parts.append(_format_dropped_param_hints(dropped_params, expected_params))
+            error_msg = " ".join(parts)
             logger.error(error_msg)
-            context.last_error = str(te)[:200]
+            context.last_error = str(error_msg)[:200]
             return ToolObservation(
                 tool_name=tool_name,
                 success=False,
