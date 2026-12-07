@@ -1,5 +1,6 @@
 import os
 import re
+import sys
 import json
 from typing import List, Dict, Any, Optional, Tuple
 from loguru import logger
@@ -19,6 +20,7 @@ import app.tools
 
 from app.core.client import get_gemini_client, get_nvidia_client
 import time
+import threading
 import concurrent.futures
 
 # Whitelist of side-effect / action tools safe to shortcut directly without a 2nd LLM call
@@ -111,6 +113,7 @@ class Brain:
         self.dispatcher = dispatcher or Dispatcher()
         self._cached_codebase_context = None
         self._continuation_states: Dict[str, Dict[str, Any]] = {}
+        self._turn_state = threading.local()
         self._schema_version: int = -1
         self.schema: Dict[str, Any] = {}
         self.rebuild_schema()
@@ -204,9 +207,19 @@ class Brain:
     def user_name(self) -> str:
         return settings.effective_user_name
 
+    def _get_active_runtime(self) -> Tuple[str, str, Optional[str], Any]:
+        """Returns (provider, model_name, api_key, client) scoped to the active think() turn or self defaults."""
+        turn_cfg = getattr(self._turn_state, "active", None)
+        if turn_cfg is not None:
+            return turn_cfg
+        return (self.provider, self.model_name, self.api_key, self.client)
+
     def _generate_text_or_json(self, prompt: str, enforce_json: bool = True) -> str:
-        """Generates text or structured JSON from the active provider client (Gemini or NVIDIA OpenAI)."""
-        if self.provider == "nvidia":
+        """Generates text or structured JSON using per-turn local or instance provider/model/client."""
+        use_provider, use_model, use_api_key, use_client = self._get_active_runtime()
+        use_provider = use_provider.lower()
+
+        if use_provider == "nvidia":
             nv_prompt = prompt
             if enforce_json:
                 nv_prompt += (
@@ -245,9 +258,9 @@ class Brain:
                     "}\n\n"
                     "Do not add any markup formatting or markdown formatting outside the JSON object.\n"
                 )
-            logger.info(f"🧠 Calling NVIDIA/Nemotron model: '{self.model_name}'...")
-            logger.debug(f"Sending prompt to NVIDIA {self.model_name}:\n{nv_prompt}")
-            is_reasoning_model = "lightning" in self.model_name.lower() or "reasoning" in self.model_name.lower()
+            logger.info(f"🧠 Calling NVIDIA/Nemotron model: '{use_model}'...")
+            logger.debug(f"Sending prompt to NVIDIA {use_model}:\n{nv_prompt}")
+            is_reasoning_model = "lightning" in use_model.lower() or "reasoning" in use_model.lower()
             extra_body = {}
             if is_reasoning_model:
                 extra_body = {
@@ -256,7 +269,7 @@ class Brain:
                 }
             
             kwargs = {
-                "model": self.model_name,
+                "model": use_model,
                 "messages": [{"role": "user", "content": nv_prompt}],
                 "temperature": 1.0 if is_reasoning_model else 0.2,
                 "extra_body": extra_body if extra_body else None
@@ -268,7 +281,7 @@ class Brain:
             kwargs = {k: v for k, v in kwargs.items() if v is not None}
 
             try:
-                completion = self.client.chat.completions.create(**kwargs)
+                completion = use_client.chat.completions.create(**kwargs)
                 raw_text = completion.choices[0].message.content.strip()
                 return raw_text
             except Exception as nv_err:
@@ -286,7 +299,7 @@ class Brain:
                     raise
 
                 logger.warning(
-                    f"⚠️ NVIDIA model '{self.model_name}' failed ({type(nv_err).__name__}: {nv_err}). "
+                    f"⚠️ NVIDIA model '{use_model}' failed ({type(nv_err).__name__}: {nv_err}). "
                     "Falling back once to Gemini ladder (SMART tier)..."
                 )
                 from app.core.model_ladder import call_gemini_ladder, SMART
@@ -314,8 +327,8 @@ class Brain:
             from google.genai import types
 
             tier = SMART if enforce_json else FAST
-            logger.info(f"🧠 Calling Gemini via Model Ladder (preferred: '{self.model_name}', tier: '{tier}')...")
-            logger.debug(f"Sending prompt to Gemini {self.model_name}:\n{prompt}")
+            logger.info(f"🧠 Calling Gemini via Model Ladder (preferred: '{use_model}', tier: '{tier}')...")
+            logger.debug(f"Sending prompt to Gemini {use_model}:\n{prompt}")
 
             config = None
             if enforce_json:
@@ -325,12 +338,12 @@ class Brain:
                     response_schema=self.schema
                 )
 
-            gemini_key = self.api_key if (self.provider == "gemini" and self.api_key) else (settings.gemini_api_key or os.environ.get("GEMINI_API_KEY"))
+            gemini_key = use_api_key if (use_provider == "gemini" and use_api_key) else (settings.gemini_api_key or os.environ.get("GEMINI_API_KEY"))
             response = call_gemini_ladder(
                 contents=prompt,
                 tier=tier,
                 config=config,
-                preferred_model=self.model_name,
+                preferred_model=use_model,
                 api_key=gemini_key
             )
             return response.text.strip()
@@ -691,7 +704,12 @@ class Brain:
             else:
                 logger.warning(f"⏱️ [PERF] Fast-path '{tool_name}' failed in {t_fp_ms:.1f}ms: {obs.error}. Falling back to ReAct loop.")
         
-        # Check task continuation
+        # Check task continuation (keep provider/model_name/api_key/client local to this turn)
+        active_provider = self.provider
+        active_model_name = self.model_name
+        active_api_key = self.api_key
+        active_client = self.client
+
         is_continuation, cont_state = self._check_continuation(user_input, session_id)
 
         if is_continuation and cont_state:
@@ -699,21 +717,21 @@ class Brain:
             saved_provider = cont_state.get("provider")
             saved_model = cont_state.get("model_name")
             if saved_provider:
-                self.provider = saved_provider
+                active_provider = saved_provider
             if saved_model:
-                self.model_name = saved_model
+                active_model_name = saved_model
 
             import sys
             if getattr(settings.ai, "routing_enabled", False) and "pytest" not in sys.modules and saved_provider and saved_model:
-                if self.provider == "nvidia":
-                    self.api_key = settings.nvidia_api_key or os.environ.get("NVIDIA_API_KEY")
-                    self.client = get_nvidia_client()
+                if active_provider == "nvidia":
+                    active_api_key = settings.nvidia_api_key or os.environ.get("NVIDIA_API_KEY")
+                    active_client = get_nvidia_client()
                 else:
-                    self.api_key = settings.gemini_api_key or os.environ.get("GEMINI_API_KEY")
-                    self.client = get_gemini_client()
-                logger.info(f"Model Routing [CONTINUATION]: Preserving previous provider '{self.provider}' (Model: '{self.model_name}') across turn continuation.")
+                    active_api_key = settings.gemini_api_key or os.environ.get("GEMINI_API_KEY")
+                    active_client = get_gemini_client()
+                logger.info(f"Model Routing [CONTINUATION]: Preserving previous provider '{active_provider}' (Model: '{active_model_name}') across turn continuation.")
             else:
-                logger.info(f"Task Continuation: Preserved provider '{self.provider}' and model '{self.model_name}'.")
+                logger.info(f"Task Continuation: Preserved provider '{active_provider}' and model '{active_model_name}'.")
         else:
             if cont_state is not None:
                 logger.info(f"User issued a new command. Clearing previous continuation state for session '{session_id}'.")
@@ -726,25 +744,57 @@ class Brain:
             import sys
             if getattr(settings.ai, "routing_enabled", False) and "pytest" not in sys.modules:
                 if is_complex:
-                    self.provider = settings.ai.complex_provider.lower()
-                    self.model_name = settings.ai.complex_model
-                    if self.provider == "nvidia":
-                        self.api_key = settings.nvidia_api_key or os.environ.get("NVIDIA_API_KEY")
-                        self.client = get_nvidia_client()
+                    active_provider = settings.ai.complex_provider.lower()
+                    active_model_name = settings.ai.complex_model
+                    if active_provider == "nvidia":
+                        active_api_key = settings.nvidia_api_key or os.environ.get("NVIDIA_API_KEY")
+                        active_client = get_nvidia_client()
                     else:
-                        self.api_key = settings.gemini_api_key or os.environ.get("GEMINI_API_KEY")
-                        self.client = get_gemini_client()
-                    logger.info(f"Model Routing: Complex task detected. Routed to COMPLEX provider '{self.provider}' (Model: '{self.model_name}').")
+                        active_api_key = settings.gemini_api_key or os.environ.get("GEMINI_API_KEY")
+                        active_client = get_gemini_client()
+                    logger.info(f"Model Routing: Complex task detected. Routed to COMPLEX provider '{active_provider}' (Model: '{active_model_name}').")
                 else:
-                    self.provider = settings.ai.fast_provider.lower()
-                    self.model_name = settings.ai.fast_model
-                    if self.provider == "nvidia":
-                        self.api_key = settings.nvidia_api_key or os.environ.get("NVIDIA_API_KEY")
-                        self.client = get_nvidia_client()
+                    active_provider = settings.ai.fast_provider.lower()
+                    active_model_name = settings.ai.fast_model
+                    if active_provider == "nvidia":
+                        active_api_key = settings.nvidia_api_key or os.environ.get("NVIDIA_API_KEY")
+                        active_client = get_nvidia_client()
                     else:
-                        self.api_key = settings.gemini_api_key or os.environ.get("GEMINI_API_KEY")
-                        self.client = get_gemini_client()
-                    logger.info(f"Model Routing: Simple task detected. Routed to FAST provider '{self.provider}' (Model: '{self.model_name}').")
+                        active_api_key = settings.gemini_api_key or os.environ.get("GEMINI_API_KEY")
+                        active_client = get_gemini_client()
+                    logger.info(f"Model Routing: Simple task detected. Routed to FAST provider '{active_provider}' (Model: '{active_model_name}').")
+
+        prev_turn_active = getattr(self._turn_state, "active", None)
+        self._turn_state.active = (active_provider, active_model_name, active_api_key, active_client)
+        try:
+            return self._think_with_runtime(
+                user_input=user_input,
+                session_id=session_id,
+                step_callback=step_callback,
+                t0=t0,
+                is_continuation=is_continuation,
+                cont_state=cont_state,
+                is_complex=is_complex,
+                active_provider=active_provider,
+                active_model_name=active_model_name,
+                active_client=active_client,
+            )
+        finally:
+            self._turn_state.active = prev_turn_active
+
+    def _think_with_runtime(
+        self,
+        user_input: str,
+        session_id: str,
+        step_callback: Any,
+        t0: float,
+        is_continuation: bool,
+        cont_state: Any,
+        is_complex: bool,
+        active_provider: str,
+        active_model_name: str,
+        active_client: Any,
+    ) -> str:
         
         # Reset state machine tracking at start of new request turn
         try:
@@ -752,7 +802,7 @@ class Brain:
         except Exception as e:
             logger.debug(f"Failed to reset state machine history: {e}")
         
-        if not self.is_connected:
+        if not self.is_connected and not active_client:
             return (
                 "KLAUSE is running in offline stub mode. To enable AI responses, "
                 "please set your `GEMINI_API_KEY` in the `.env` file."
@@ -1125,9 +1175,9 @@ class Brain:
             else: # verbose
                 part_5_tone += "BREVITY DIRECTIVE: Provide thorough, detailed, and comprehensive explanations of your actions and final findings.\n"
 
-            # Build codebase context for Nemotron to fit the entire repo in context
+            # Build codebase context for Nemotron workspace awareness
             codebase_context_str = ""
-            if self.provider == "nvidia" and context.current_project_path:
+            if active_provider == "nvidia" and context.current_project_path:
                 codebase_context_str = self._get_codebase_context(context.current_project_path)
 
             if use_playwright_mcp:
@@ -1374,7 +1424,7 @@ class Brain:
                 t_llm_start = time.perf_counter()
                 raw_text = self._generate_text_or_json(prompt, enforce_json=True)
                 t_llm = time.perf_counter() - t_llm_start
-                logger.info(f"⏱️ [PERF] Step {step} LLM call completed in {t_llm*1000:.1f}ms (model: {self.model_name})")
+                logger.info(f"⏱️ [PERF] Step {step} LLM call completed in {t_llm*1000:.1f}ms (model: {active_model_name})")
                 logger.debug(f"Raw response: {raw_text}")
                 
                 # Clean up any potential markdown wrapper blocks (common in non-Gemini LLMs)
@@ -1569,8 +1619,8 @@ class Brain:
             session_id=session_id,
             original_goal=original_goal,
             history=history,
-            provider=self.provider,
-            model_name=self.model_name,
+            provider=active_provider,
+            model_name=active_model_name,
             is_complex=is_complex,
             active_groups=active_groups,
             plan_str=plan_str
@@ -1617,7 +1667,10 @@ class Brain:
 
     def _quick_llm_call(self, prompt: str) -> str:
         """Runs a fast text generation call on the active LLM provider without schemas or tools."""
-        if not self.is_connected or not self.client:
+        _, _, _, use_client = self._get_active_runtime()
+        if not self.is_connected and not use_client:
+            return "none"
+        if not use_client:
             return "none"
         try:
             return self._generate_text_or_json(prompt, enforce_json=False)
@@ -1693,8 +1746,10 @@ class Brain:
         to inject into the prompt, or empty string if planning fails.
         """
         from app.core.context import context
+        use_provider, _, _, _ = self._get_active_runtime()
+        use_provider = use_provider.lower()
         codebase_warning = ""
-        if self.provider == "nvidia" and context.current_project_path:
+        if use_provider == "nvidia" and context.current_project_path:
             codebase_warning = (
                 "IMPORTANT CONTEXT DIRECTIVE:\n"
                 "KLAUSE already has a workspace directory tree and symbol summary in context. "

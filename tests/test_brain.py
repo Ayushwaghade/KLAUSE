@@ -285,3 +285,36 @@ def test_c2_tree_summary_history_repeats_and_gated_disposition(tmp_path):
     assert "User: try again" in captured_prompts[0]
     assert "PART 6 — DISPOSITION DIRECTIVES" not in captured_prompts[0]
     assert "PART 6 — DISPOSITION DIRECTIVES" in captured_prompts[1]
+
+
+def test_think_keeps_provider_model_and_client_local_without_mutating_self():
+    from app.config.config import settings
+    from app.core.brain import Brain
+
+    orig_client = MagicMock()
+    routed_client = MagicMock()
+    with patch("app.core.brain.get_nvidia_client", return_value=orig_client), \
+         patch("app.core.brain.get_gemini_client", return_value=orig_client):
+        brain = Brain(dispatcher=MagicMock())
+    brain.provider = "nvidia"
+    brain.model_name = "nvidia/nemotron-3-ultra-550b-a55b"
+    brain.client = orig_client
+    brain.is_connected = True
+
+    fake_gemini_resp = MagicMock()
+    fake_gemini_resp.text = '{"thought":"Fast reply","action":"FINAL","params":{},"response":"Fast ok."}'
+
+    with patch.object(settings.ai, "routing_enabled", True), \
+         patch.object(settings.ai, "fast_provider", "gemini"), \
+         patch.object(settings.ai, "fast_model", "gemini-3.1-flash-lite-preview"), \
+         patch("app.core.brain.get_gemini_client", return_value=routed_client), \
+         patch("sys.modules", {k: v for k, v in __import__("sys").modules.items() if k != "pytest"}), \
+         patch("app.core.model_ladder.call_gemini_ladder", return_value=fake_gemini_resp) as mock_ladder:
+        res = brain.think("say hi", session_id="local_state_sess")
+
+    assert "Fast ok." in res
+    assert mock_ladder.called
+    # Self attributes must remain completely untouched
+    assert brain.provider == "nvidia"
+    assert brain.model_name == "nvidia/nemotron-3-ultra-550b-a55b"
+    assert brain.client is orig_client
