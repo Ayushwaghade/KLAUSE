@@ -318,3 +318,37 @@ def test_think_keeps_provider_model_and_client_local_without_mutating_self():
     assert brain.provider == "nvidia"
     assert brain.model_name == "nvidia/nemotron-3-ultra-550b-a55b"
     assert brain.client is orig_client
+
+
+def test_c5_prompt_deadwood_removed():
+    from app.core.brain import Brain
+    from app.core.context import context
+
+    prompts = []
+
+    def cap(prompt, enforce_json=True):
+        prompts.append(prompt)
+        return '{"thought":"Done","action":"FINAL","params":{},"response":"Ok"}'
+
+    with patch("app.core.brain.get_gemini_client", return_value=MagicMock()):
+        brain = Brain(dispatcher=MagicMock())
+    brain.is_connected = True
+
+    old_folder = context.session_data_folder
+    context.session_data_folder = "E:/KLAUSE/data/session_files"
+    try:
+        with patch("app.tools.desktop_tools.is_macro_enabled", return_value=False), \
+             patch.object(brain, "_maybe_load_relevant_skill", return_value=""), \
+             patch.object(brain, "_generate_text_or_json", side_effect=cap):
+            brain.think("open youtube via search", session_id="c5_test_sess")
+    finally:
+        context.session_data_folder = old_folder
+
+    assert len(prompts) == 1
+    p = prompts[0]
+    assert "desktop_macro(" not in p
+    assert "voice       —" not in p
+    assert "Use the get_session_data_folder" not in p
+    assert p.count("TIER 0") == 1
+    assert p.count("BREVITY") == 1
+    print(f"C5_PROMPT_LEN={len(p)}")
