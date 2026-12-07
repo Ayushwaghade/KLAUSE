@@ -10,3 +10,4 @@ data/
 .idea/
 .DS_Store
 clause/
+mcp_servers/node_modules/

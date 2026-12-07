@@ -83,6 +83,23 @@ class AutomationSettings(BaseModel):
 class DesktopMacroSettings(BaseModel):
     enabled: bool = False
 
+class MCPServerConfig(BaseModel):
+    enabled: bool = False
+    command: str = ""
+    args: list[str] = Field(default_factory=list)
+    env_vars: dict[str, str] = Field(default_factory=dict)
+    group: str = "core"
+    allowed_tools: list[str] = Field(default_factory=list)
+    destructive_tools: list[str] = Field(default_factory=list)
+    untrusted_output: bool = True
+    timeout_seconds: float = 30.0
+    tool_timeouts: dict[str, float] = Field(default_factory=dict)
+
+class MCPSettings(BaseModel):
+    enabled: bool = False
+    default_timeout_seconds: float = 30.0
+    servers: dict[str, MCPServerConfig] = Field(default_factory=dict)
+
 class AppConfig(BaseSettings):
     klause: KlauseSettings = KlauseSettings()
     ai: AISettings = AISettings()
@@ -93,6 +110,7 @@ class AppConfig(BaseSettings):
     automation: AutomationSettings = AutomationSettings()
     browser: BrowserSettings = BrowserSettings()
     desktop_macro: DesktopMacroSettings = DesktopMacroSettings()
+    mcp: MCPSettings = MCPSettings()
     allowed_applications: dict[str, str] = Field(default_factory=dict)
     user_name: Optional[str] = Field(None, validation_alias="USER_NAME")
     google_search_api_key: Optional[str] = Field(None, validation_alias="GOOGLE_SEARCH_API_KEY")

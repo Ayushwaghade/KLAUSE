@@ -1,5 +1,6 @@
 import os
 import asyncio
+from contextlib import asynccontextmanager
 from typing import List, Dict, Any, Optional
 from fastapi import FastAPI, Depends, WebSocket, WebSocketDisconnect, Query, Body, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
@@ -12,6 +13,7 @@ from app.api.security import verify_token, get_or_generate_token
 from app.config.config import settings
 from app.core.context import context
 from app.core.brain import Brain
+from app.core.mcp_manager import mcp_manager
 from app.memory.memory_manager import get_memory_manager
 from app.automation.rule_engine import rule_engine, RuleModel
 from app.automation.scheduler import scheduler
@@ -25,7 +27,24 @@ from app.memory.obsidian_connector import (
 )
 from app.memory.knowledge_base import get_knowledge_base
 
-app = FastAPI(title="KLAUSE Local Integration API")
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """Non-blocking startup and clean teardown for warm MCP servers."""
+    try:
+        mcp_manager.start_all(wait_seconds=0.0)
+    except Exception as e:
+        logger.warning(f"MCPManager startup skipped/failed: {e}")
+    try:
+        yield
+    finally:
+        try:
+            mcp_manager.stop_all()
+        except Exception as e:
+            logger.debug(f"MCPManager shutdown error: {e}")
+
+
+app = FastAPI(title="KLAUSE Local Integration API", lifespan=lifespan)
 
 # Explicit CORS allowance for Tauri custom schemes
 app.add_middleware(
@@ -66,6 +85,12 @@ class ProjectCreate(BaseModel):
 def get_auth_token():
     """Returns the current verification token (used during Tauri initialization)."""
     return {"token": get_or_generate_token()}
+
+
+@app.get("/api/mcp/status", tags=["MCP"], dependencies=[Depends(verify_token)])
+def get_mcp_status():
+    """Returns non-blocking connection status for configured MCP servers."""
+    return {"enabled": settings.mcp.enabled, "servers": mcp_manager.get_status()}
 
 @app.get("/api/projects", tags=["Projects"], dependencies=[Depends(verify_token)])
 def list_projects():

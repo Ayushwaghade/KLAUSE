@@ -108,11 +108,12 @@ def test_fast_path_failure_falls_back_to_react():
 
 def test_complexity_router_behavior():
     brain = Brain()
-    # Simple single-verb commands must NOT be classified as complex
+    # Simple single-verb and lightweight browser/media UI flows must stay on the fast model
     assert brain._detect_complexity("open youtube") is False
     assert brain._detect_complexity("open notepad") is False
     assert brain._detect_complexity("what's on my screen") is False
     assert brain._detect_complexity("git status") is False
+    assert brain._detect_complexity("Open YouTube, search for lofi hip hop radio, and play the first video.") is False
 
     # Genuinely complex / multi-step tasks must be classified as complex
     assert brain._detect_complexity("research security vulnerabilities and write a detailed report") is True

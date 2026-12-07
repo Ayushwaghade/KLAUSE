@@ -10,7 +10,7 @@ ai:
   nvidia_base_url: https://integrate.api.nvidia.com/v1
   embedding_model: models/embedding-001
   max_tokens: 8192
-  max_steps: 10
+  max_steps: 30
   routing_enabled: true
   fast_provider: gemini
   fast_model: gemini-3.1-flash-lite-preview
@@ -68,7 +68,50 @@ automation:
   debounce_interval_seconds: 0.3
   max_rules: 50
 browser:
-  prefer: brave
+  prefer: chrome
   profile_directory: Default
 desktop_macro:
   enabled: false
+mcp:
+  enabled: true
+  default_timeout_seconds: 30
+  servers:
+    playwright:
+      enabled: true
+      command: node
+      args:
+      - mcp_servers/node_modules/@playwright/mcp/cli.js
+      - --extension
+      - --browser
+      - chrome
+      - --profile-dir-name
+      - Profile 7
+      - --session-name
+      - KLAUSE
+      - --output-dir
+      - data/screenshots
+      - --timeout-action
+      - '10000'
+      - --timeout-navigation
+      - '45000'
+      env_vars:
+        PLAYWRIGHT_MCP_EXTENSION_TOKEN: ${PLAYWRIGHT_MCP_EXTENSION_TOKEN}
+      group: browser
+      untrusted_output: true
+      timeout_seconds: 30
+      tool_timeouts:
+        browser_navigate: 45
+        browser_wait_for: 45
+        browser_snapshot: 20
+      allowed_tools:
+      - browser_navigate
+      - browser_navigate_back
+      - browser_snapshot
+      - browser_click
+      - browser_type
+      - browser_press_key
+      - browser_tabs
+      - browser_take_screenshot
+      - browser_file_upload
+      destructive_tools:
+      - browser_file_upload

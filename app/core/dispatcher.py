@@ -77,19 +77,28 @@ class Dispatcher:
                             )
 
             # Map parameters and filter out unused/hallucinated keyword arguments
-            sig = inspect.signature(tool_inst.func)
-            has_var_keyword = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
-            
-            kwargs = {}
-            for name, val in params.items():
-                if name in sig.parameters or has_var_keyword:
-                    kwargs[name] = val
-                else:
-                    logger.warning(f"Ignored unrecognized parameter '{name}' passed to tool '{tool_name}'.")
-            
-            # Inject confirmation callback if accepted by the tool signature
-            if "confirm_fn" in sig.parameters:
-                kwargs["confirm_fn"] = self.confirm_fn
+            if getattr(tool_inst, "input_schema", None) is not None:
+                allowed_props = (tool_inst.input_schema.get("properties") or {}).keys()
+                kwargs = {}
+                for name, val in params.items():
+                    if name in allowed_props:
+                        kwargs[name] = val
+                    else:
+                        logger.warning(f"Ignored unrecognized parameter '{name}' passed to MCP tool '{tool_name}'.")
+            else:
+                sig = inspect.signature(tool_inst.func)
+                has_var_keyword = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+                
+                kwargs = {}
+                for name, val in params.items():
+                    if name in sig.parameters or has_var_keyword:
+                        kwargs[name] = val
+                    else:
+                        logger.warning(f"Ignored unrecognized parameter '{name}' passed to tool '{tool_name}'.")
+                
+                # Inject confirmation callback if accepted by the tool signature
+                if "confirm_fn" in sig.parameters:
+                    kwargs["confirm_fn"] = self.confirm_fn
                 
             # If tool is marked as destructive at decorator level, double check confirmation
             if tool_inst.destructive:

@@ -3,6 +3,11 @@ import time
 import queue
 import threading
 import uuid
+# Pre-load ctranslate2 before onnxruntime/chromadb/pywin32 to prevent Windows DLL init access violation (0xC0000005)
+try:
+    import ctranslate2  # noqa: F401
+except Exception:
+    pass
 from rich.console import Console
 from rich.panel import Panel
 from app.config.config import settings
@@ -35,10 +40,13 @@ voice_typer.start()
 
 from app.automation.event_engine import event_engine
 from app.automation.scheduler import scheduler
+from app.core.mcp_manager import mcp_manager
 
 # Start Event Engine & Scheduler
 event_engine.start()
 scheduler.start()
+if "--server" not in sys.argv:
+    mcp_manager.ensure_started()
 
 text_input_queue = queue.Queue()
 
@@ -119,6 +127,7 @@ def main():
                     voice_typer.stop()
                     event_engine.stop()
                     scheduler.stop()
+                    mcp_manager.stop_all()
                     break
                     
                 # Beautiful console step-by-step progress tracking callback

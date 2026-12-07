@@ -11,6 +11,7 @@ import app.tools.filesystem_tools # Phase 4
 import app.tools.app_tools        # Phase 4
 import app.tools.window_tools     # Phase 4
 import app.tools.browser_tools    # Phase 6
+import app.tools.fast_browser_tools  # Composite fast Playwright MCP workflows
 import app.tools.automation_tools # Phase 9 Event Engine & Scheduler
 import app.tools.session_tools    # Universal Rules Integration
 import app.tools.rules_tools      # Universal Rules Integration
