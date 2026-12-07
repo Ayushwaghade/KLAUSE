@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import os
 import re
+import socket
 import time
 import threading
 from typing import Optional, Tuple
@@ -27,6 +28,16 @@ from app.config.config import settings
 from app.core.context import context
 from app.core.orb_state_broadcaster import orb_broadcaster
 from app.voice.session_rotator import LiveSessionRotator
+
+
+def _is_offline_dns_error(exc: Exception) -> bool:
+    if isinstance(exc, socket.gaierror):
+        return True
+    msg = str(exc).lower()
+    return any(
+        tok in msg
+        for tok in ("getaddrinfo failed", "name or service not known", "nodename nor servname", "temporary failure in name resolution")
+    )
 
 
 class LiveVoiceSessionManager:
@@ -230,6 +241,7 @@ class LiveVoiceSessionManager:
 
         logger.info("🎙️ [Live Voice] Connecting to Gemini Live API as Narrator...")
         orb_broadcaster.set_state("idle")
+        dns_backoff_s = 3.0
 
         while not self._stop_event.is_set():
             try:
@@ -255,6 +267,7 @@ class LiveVoiceSessionManager:
 
                 async with client.aio.live.connect(model=self.model_name, config=config) as session:
                     logger.info("✅ [Live Voice] Narrator session connected.")
+                    dns_backoff_s = 3.0
                     self._current_session = session
                     self.rotator.reset_metrics()
 
@@ -288,8 +301,15 @@ class LiveVoiceSessionManager:
                 orb_broadcaster.set_state("error")
                 if self._stop_event.is_set():
                     break
-                logger.info("🎙️ [Live Voice] Reconnecting in 3 seconds...")
-                await asyncio.sleep(3.0)
+                if _is_offline_dns_error(e):
+                    delay_s = dns_backoff_s
+                    dns_backoff_s = min(60.0, dns_backoff_s * 2.0)
+                    logger.info(f"🎙️ [Live Voice] Offline/DNS error; backing off reconnect for {int(delay_s)}s...")
+                else:
+                    dns_backoff_s = 3.0
+                    delay_s = 3.0
+                    logger.info(f"🎙️ [Live Voice] Reconnecting in {int(delay_s)} seconds...")
+                await asyncio.sleep(delay_s)
 
         self.stop()
 

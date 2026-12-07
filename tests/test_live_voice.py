@@ -119,3 +119,94 @@ def test_voice_manager_live_mode_delegation():
 
     # Test stop_speaking does not throw
     vm.stop_speaking()
+
+
+def test_orb_broadcaster_captures_loop_and_broadcasts_from_worker_thread():
+    import asyncio
+    import threading
+    from unittest.mock import AsyncMock
+    from app.core.orb_state_broadcaster import OrbStateBroadcaster
+
+    b = OrbStateBroadcaster()
+    fake_ws = AsyncMock()
+    b.register(fake_ws)
+
+    async def runner():
+        b.set_event_loop(asyncio.get_running_loop())
+        t = threading.Thread(target=lambda: b.set_state("speaking"))
+        t.start()
+        t.join(timeout=1.0)
+        await asyncio.sleep(0.05)
+
+    asyncio.run(runner())
+    fake_ws.send_json.assert_awaited_with({"type": "orb_state", "state": "speaking"})
+
+
+def test_live_session_dns_exponential_backoff():
+    import asyncio
+    import socket
+    from unittest.mock import MagicMock, patch
+
+    manager = LiveVoiceSessionManager()
+    sleep_delays = []
+
+    async def fake_sleep(delay):
+        sleep_delays.append(delay)
+        if len(sleep_delays) >= 7:
+            manager._stop_event.set()
+
+    fake_client = MagicMock()
+    fake_client.aio.live.connect.side_effect = socket.gaierror(11001, "getaddrinfo failed")
+
+    with patch.object(settings, "gemini_api_key", "mock-key"), \
+         patch("app.voice.live_session.genai.Client", return_value=fake_client), \
+         patch("app.voice.live_session.asyncio.sleep", side_effect=fake_sleep):
+        asyncio.run(manager._main_session_loop())
+
+    assert sleep_delays == [3.0, 6.0, 12.0, 24.0, 48.0, 60.0, 60.0]
+
+
+def test_websocket_chat_sends_final_and_voice_before_background_canvas_sync():
+    import asyncio
+    from unittest.mock import AsyncMock, MagicMock, patch
+    from fastapi import WebSocketDisconnect
+    from app.api.server import websocket_chat
+
+    order = []
+    mock_ws = AsyncMock()
+    mock_ws.receive_json = AsyncMock(side_effect=[
+        {"session_id": "s_order", "prompt": "create a note"},
+        WebSocketDisconnect(),
+    ])
+
+    async def record_send(payload):
+        if payload.get("type") == "final":
+            order.append("ws_final")
+
+    mock_ws.send_json = AsyncMock(side_effect=record_send)
+
+    mock_connector = MagicMock()
+    def record_canvas(**kwargs):
+        order.append("canvas_sync")
+    mock_connector.update_connections_canvas.side_effect = record_canvas
+
+    mock_live = MagicMock()
+    mock_live.say.side_effect = lambda *a, **k: order.append("voice_say")
+    mock_live.rotator.record_turn.side_effect = lambda role, text: order.append(f"rotator_{role}")
+
+    async def run_chat():
+        from app.core.context import context
+        context.track_created_note("TestNote")
+        with patch("app.api.server.get_or_generate_token", return_value="tok"), \
+             patch("app.api.server.brain.think", return_value="All done!"), \
+             patch("app.api.server.ObsidianConnector", return_value=mock_connector), \
+             patch("app.api.server.settings.voice.enabled", True), \
+             patch("app.voice.live_session.live_voice_session", mock_live), \
+             patch("app.api.server.tts_engine"):
+            await websocket_chat(mock_ws, token="tok")
+            await asyncio.sleep(0.05)
+
+    asyncio.run(run_chat())
+    assert order.index("ws_final") < order.index("canvas_sync")
+    assert order.index("voice_say") < order.index("canvas_sync")
+    assert "rotator_user" in order and "rotator_assistant" in order

@@ -31,6 +31,7 @@ from app.memory.knowledge_base import get_knowledge_base
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Non-blocking startup and clean teardown for warm MCP servers."""
+    orb_broadcaster.set_event_loop(asyncio.get_running_loop())
     try:
         mcp_manager.start_all(wait_seconds=0.0)
     except Exception as e:
@@ -553,6 +554,8 @@ async def websocket_chat(websocket: WebSocket, token: str = Query(None)):
             logger.info("WS Chat: Reader connection disconnected.")
         except Exception as e:
             logger.error(f"WS Chat: Reader encounter error: {e}")
+        finally:
+            await incoming_queue.put(None)
 
     reader_task = asyncio.create_task(ws_reader())
 
@@ -560,6 +563,8 @@ async def websocket_chat(websocket: WebSocket, token: str = Query(None)):
         while True:
             # Block waiting for items in the queue
             data = await incoming_queue.get()
+            if data is None:
+                break
             session_id = data.get("session_id", "default_session")
             prompt = data.get("prompt", "")
             
@@ -572,33 +577,14 @@ async def websocket_chat(websocket: WebSocket, token: str = Query(None)):
                 return brain.think(prompt, session_id=session_id, step_callback=step_callback)
                 
             final_response = await loop.run_in_executor(None, run_brain_thinking)
-            
-            # Update Obsidian Canvas connections after each thinking loop
-            try:
-                canvas_data = context.get_canvas_tracking()
-                if canvas_data["created_notes"] or canvas_data["referenced_urls"] or canvas_data["retrieved_notes"]:
-                    def run_canvas_update():
-                        connector = ObsidianConnector()
-                        connector.update_connections_canvas(
-                            query=prompt,
-                            created_notes=canvas_data["created_notes"],
-                            referenced_urls=canvas_data["referenced_urls"],
-                            retrieved_notes=canvas_data["retrieved_notes"]
-                        )
-                    await loop.run_in_executor(None, run_canvas_update)
-            except Exception as e:
-                logger.warning(f"WS Chat: Canvas update failed (non-critical): {e}")
 
-            # Sync UI chat turns into Live Voice Rotator so Gemini Live is aware of UI conversations
-            try:
-                from app.voice.live_session import live_voice_session
-                live_voice_session.rotator.record_turn("user", prompt)
-                live_voice_session.rotator.record_turn("assistant", final_response)
-            except Exception as e:
-                logger.debug(f"WS Chat: Failed to sync turn into Live Voice rotator: {e}")
-            
-            # Speak the final response back to the user out loud if voice is enabled
-            # live_voice_session.say handles Puck Live narration and automatically falls back to SAPI if offline
+            # 1. Deliver the final answer to the UI immediately (before canvas/rotator sync)
+            await websocket.send_json({
+                "type": "final",
+                "response": final_response
+            })
+
+            # 2. Enqueue voice speech immediately while post-turn sync runs in background
             if settings.voice.enabled:
                 try:
                     from app.voice.live_session import live_voice_session
@@ -606,12 +592,54 @@ async def websocket_chat(websocket: WebSocket, token: str = Query(None)):
                 except Exception as e:
                     logger.debug(f"WS Chat: Live voice output error: {e}")
                     tts_engine.speak(final_response)
-            
-            # Send completion response back
-            await websocket.send_json({
-                "type": "final",
-                "response": final_response
-            })
+
+            # 3. Run Obsidian Canvas update and Live Voice Rotator history sync in background
+            canvas_data = context.get_canvas_tracking()
+
+            async def _run_post_turn_sync(
+                user_prompt: str,
+                assistant_reply: str,
+                tracked_canvas: dict,
+            ) -> None:
+                if (
+                    tracked_canvas.get("created_notes")
+                    or tracked_canvas.get("referenced_urls")
+                    or tracked_canvas.get("retrieved_notes")
+                ):
+                    try:
+                        def run_canvas_update():
+                            connector = ObsidianConnector()
+                            connector.update_connections_canvas(
+                                query=user_prompt,
+                                created_notes=tracked_canvas["created_notes"],
+                                referenced_urls=tracked_canvas["referenced_urls"],
+                                retrieved_notes=tracked_canvas["retrieved_notes"],
+                            )
+                        await loop.run_in_executor(None, run_canvas_update)
+                    except Exception as ce:
+                        logger.exception(f"WS Chat: Background canvas update failed: {ce}")
+
+                try:
+                    from app.voice.live_session import live_voice_session
+                    await loop.run_in_executor(
+                        None,
+                        lambda: (
+                            live_voice_session.rotator.record_turn("user", user_prompt),
+                            live_voice_session.rotator.record_turn("assistant", assistant_reply),
+                        ),
+                    )
+                except Exception as re_err:
+                    logger.exception(f"WS Chat: Background Live Voice rotator sync failed: {re_err}")
+
+            sync_task = asyncio.create_task(_run_post_turn_sync(prompt, final_response, canvas_data))
+
+            def _log_sync_task_err(t: asyncio.Task) -> None:
+                if not t.cancelled():
+                    exc = t.exception()
+                    if exc is not None:
+                        logger.exception(f"WS Chat: Unhandled post-turn sync error: {exc}")
+
+            sync_task.add_done_callback(_log_sync_task_err)
             
     except Exception as e:
         logger.error(f"WS Chat: Websocket Loop error: {e}")
