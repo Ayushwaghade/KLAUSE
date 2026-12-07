@@ -11,20 +11,20 @@ GROUP_KEYWORDS = {
     "terminal": [
         "run", "execute", "terminal", "command", "shell", "git", "commit",
         "push", "pull", "branch", "merge", "build", "npm", "pip", "install",
-        "compile", "deploy", "code", "vscode"
+        "compile", "deploy", "code", "vscode", "kill", "process", "processes", "pid"
     ],
     "filesystem": [
-        "file", "folder", "directory", "read", "write", "copy", "move",
+        "file", "files", "folder", "folders", "directory", "read", "write", "copy", "move",
         "delete", "rename", "create file", "clipboard", "paste"
     ],
     "browser": [
         "open", "search", "browse", "website", "url", "youtube", "google",
         "play", "watch", "navigate", "webpage", "link", "click", "fill",
         "login", "sign in", "tab", "instagram", "twitter", "github.com",
-        "gmail", "web"
+        "gmail", "email", "emails", "web"
     ],
     "memory": [
-        "save", "note", "remember", "research", "knowledge", "vault",
+        "save", "note", "notes", "remember", "research", "knowledge", "vault",
         "obsidian", "search memory", "recall", "what do you know",
         "sync vault", "document"
     ],
@@ -37,8 +37,8 @@ GROUP_KEYWORDS = {
         "every", "daily", "hourly", "skill"
     ],
     "window": [
-        "window", "focus", "minimize", "maximize", "switch window",
-        "bring up", "foreground", "app", "application", "launch"
+        "window", "windows", "focus", "minimize", "maximize", "switch window",
+        "bring up", "foreground", "app", "application", "launch", "calculator", "calc"
     ],
     "desktop": [
         "click", "type", "drag", "scroll", "hotkey", "shortcut",
@@ -56,6 +56,13 @@ FALLBACK_CHAINS = {
 }
 
 
+def _keyword_matches(kw: str, text: str) -> bool:
+    """Matches keyword with word boundaries so substrings like 'every' in 'everything' don't misfire."""
+    prefix = r"(?<!\w)"
+    suffix = r"(?!\w)" if kw and kw[-1].isalnum() else ""
+    return bool(re.search(prefix + re.escape(kw) + suffix, text))
+
+
 def classify_request(user_input: str) -> List[str]:
     """
     Scans user input for keywords and returns matching tool group names.
@@ -66,7 +73,7 @@ def classify_request(user_input: str) -> List[str]:
 
     for group, keywords in GROUP_KEYWORDS.items():
         for kw in keywords:
-            if kw in text:
+            if _keyword_matches(kw, text):
                 matched_groups.add(group)
                 break
 

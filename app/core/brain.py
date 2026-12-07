@@ -1585,19 +1585,30 @@ class Brain:
     def _detect_complexity(self, user_input: str) -> bool:
         """
         Determines if a user request is complex enough to route to the heavy model.
-        Returns True for deep coding/research, multi-file refactoring, or multi-step workflows.
-        Simple commands, single actions, and basic queries stay on the fast model.
+        Honors explicit model overrides and requires multi-domain or heavy-analysis intent
+        rather than prompt length alone.
         """
         text = user_input.lower()
-        
-        # 1. Deep analytical / multi-step phrases (avoids single common words like "code", "run", "open")
+
+        # 0. Explicit model routing overrides from user prompt
+        if re.search(r"\b(?:use|switch to|run on)\s+(?:the\s+)?(?:fast|light|lite|quick|gemini)\s+model\b", text):
+            logger.info("🧠 Complexity Router: explicit fast-model override -> complex=False")
+            return False
+        if re.search(
+            r"\b(?:use|switch to|run on)\s+(?:the\s+)?(?:(?:complex|heavy|smart)\s+model|nemotron)\b",
+            text,
+        ):
+            logger.info("🧠 Complexity Router: explicit complex-model override -> complex=True")
+            return True
+
+        # 1. Deep analytical / multi-step phrases
         deep_phrases = [
             "research", "write a report", "detailed report", "security audit",
             "vulnerability analysis", "comparative analysis", "code review",
             "refactor", "implement architecture", "system design", "build an app",
             "full stack", "multi-step", "step by step analysis", "deep dive"
         ]
-        has_deep_phrase = any(phrase in text for phrase in deep_phrases)
+        has_deep_phrase = any(re.search(r"\b" + re.escape(phrase) + r"\b", text) for phrase in deep_phrases)
 
         # 2. Separate substantive/heavy verbs from lightweight UI/browser navigation verbs
         heavy_verbs = [
@@ -1608,25 +1619,27 @@ class Brain:
             "open", "search", "find", "play", "check", "read",
             "send", "close", "move", "copy", "browse", "navigate"
         ]
-        conjunctions = [" and then ", " after that ", " next ", " finally ", " and also "]
-        
+        conjunctions = [" and then ", " after that ", " and next ", " finally ", " and also "]
+
         heavy_count = sum(1 for v in heavy_verbs if re.search(r'\b' + re.escape(v) + r'\b', text))
         light_count = sum(1 for v in light_verbs if re.search(r'\b' + re.escape(v) + r'\b', text))
         verb_count = heavy_count + light_count
         has_sequence_conjunction = any(c in text for c in conjunctions)
-        
-        # Keep simple browser/media chains (e.g. "Open YouTube, search X, play video") on the fast model;
-        # require sequence conjunctions or at least one heavy verb for 3+ verb routing.
-        has_multi_step = (verb_count >= 2 and has_sequence_conjunction) or (verb_count >= 3 and heavy_count >= 1)
-        
-        # Length threshold (detailed instructions > 160 chars)
-        is_long = len(user_input) > 160
-        
-        # Complex if: explicit deep phrase, multi-step chain, or long prompt with multiple actions
-        is_complex = has_deep_phrase or has_multi_step or (is_long and verb_count >= 2)
+
+        # Require multi-domain intent or heavy analytical multi-step chain (never route on length alone)
+        groups = [g for g in classify_request(user_input) if g != "core"]
+        functional_domains = {g for g in groups if g in ("terminal", "filesystem", "browser", "memory", "automation")}
+        is_multi_domain = len(functional_domains) >= 2 and len(functional_domains) < 5
+
+        has_multi_step = (
+            (verb_count >= 2 and has_sequence_conjunction and (heavy_count >= 1 or is_multi_domain))
+            or (verb_count >= 3 and heavy_count >= 1)
+        )
+
+        is_complex = has_deep_phrase or has_multi_step or (is_multi_domain and heavy_count >= 2 and has_sequence_conjunction)
         logger.info(
             f"🧠 Complexity Router: deep={has_deep_phrase}, multi_step={has_multi_step} "
-            f"(heavy={heavy_count}, light={light_count}), long={is_long} -> complex={is_complex}"
+            f"(heavy={heavy_count}, light={light_count}, multi_domain={is_multi_domain}) -> complex={is_complex}"
         )
         return is_complex
 
