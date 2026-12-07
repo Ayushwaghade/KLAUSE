@@ -33,6 +33,9 @@ SHORTCUT_SAFE = {
     "window_minimize",
     "window_maximize",
     "focus_window",
+    "write_file",
+    "save_note",
+    "set_session_data_folder",
 }
 
 _FAST_PLAYWRIGHT_TOOLS = {
@@ -218,7 +221,8 @@ class Brain:
                     '     // The exact parameters for the tool as specified in the Available Tools list.\n'
                     '     // Leave empty as {} if action is \'FINAL\' or no parameters are needed.\n'
                     '  },\n'
-                    f'  "response": "Your conversational response to {self.user_name} (only set when action is \'FINAL\')."\n'
+                    '  "final_on_success": false,\n'
+                    f'  "response": "Your conversational response to {self.user_name} (set when action is \'FINAL\', OR when final_on_success is true for a single verified action)."\n'
                     "}\n\n"
                     "EXAMPLES OF CORRECT JSON OUTPUTS:\n\n"
                     "Example A (Calling a Tool):\n"
@@ -228,13 +232,15 @@ class Brain:
                     '  "params": {\n'
                     '    "url": "https://en.wikipedia.org/wiki/Machine_Learning"\n'
                     '  },\n'
-                    '  "response": null\n'
+                    '  "final_on_success": true,\n'
+                    f'  "response": "I have opened the Wikipedia page for you, {self.user_name}."\n'
                     "}\n\n"
                     "Example B (Done, final response):\n"
                     "{\n"
                     '  "thought": "I have successfully opened the Wikipedia page. I am done.",\n'
                     '  "action": "FINAL",\n'
                     '  "params": {},\n'
+                    '  "final_on_success": true,\n'
                     f'  "response": "I have opened the page on Machine Learning for you, {self.user_name}."\n'
                     "}\n\n"
                     "Do not add any markup formatting or markdown formatting outside the JSON object.\n"

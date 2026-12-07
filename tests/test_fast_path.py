@@ -194,3 +194,43 @@ def test_fast_path_navigation_timeout_falls_back_quickly_and_logs_timing():
     assert "Fallback done." in resp
     assert mock_gemini_client.models.generate_content.call_count >= 1
     assert any("Fast-path" in line and "failed in" in line for line in perf_logs)
+
+
+def test_shortcut_safe_membership_and_nvidia_final_on_success():
+    from app.config.config import settings
+    from app.core.brain import SHORTCUT_SAFE
+
+    for tool_name in ("write_file", "save_note", "set_session_data_folder"):
+        assert tool_name in SHORTCUT_SAFE
+    for unsafe_tool in ("run_terminal_command", "page_fill_and_submit", "read_file", "page_inspect"):
+        assert unsafe_tool not in SHORTCUT_SAFE
+
+    mock_dispatcher = MagicMock(spec=Dispatcher)
+    mock_dispatcher.execute.return_value = ToolObservation(
+        tool_name="write_file",
+        success=True,
+        result="Wrote out.txt",
+    )
+
+    mock_nv_client = MagicMock()
+    mock_choice = MagicMock()
+    mock_choice.message.content = (
+        '{"thought":"Write file once","action":"write_file",'
+        '"params":{"path":"out.txt","content":"hi"},'
+        '"final_on_success":true,"response":"Saved out.txt."}'
+    )
+    mock_nv_client.chat.completions.create.return_value = MagicMock(choices=[mock_choice])
+
+    with patch.object(settings.ai, "provider", "nvidia"), \
+         patch.object(settings, "nvidia_api_key", "nvapi-test"), \
+         patch("app.core.brain.get_nvidia_client", return_value=mock_nv_client):
+        brain = Brain(dispatcher=mock_dispatcher)
+        brain.is_connected = True
+        brain.client = mock_nv_client
+        with patch.object(brain, "_maybe_load_relevant_skill", return_value=""):
+            res = brain.think("write hi to out.txt")
+
+    assert "Saved out.txt." in res
+    assert mock_nv_client.chat.completions.create.call_count == 1
+    sent_prompt = mock_nv_client.chat.completions.create.call_args.kwargs["messages"][0]["content"]
+    assert '"final_on_success"' in sent_prompt
