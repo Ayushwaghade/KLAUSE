@@ -16,6 +16,7 @@ ai:
   max_tokens: 8192
   max_steps: 30
   routing_enabled: true
+  rag_enabled: true
   fast_provider: gemini
   fast_model: gemini-3.1-flash-lite-preview
   complex_provider: nvidia

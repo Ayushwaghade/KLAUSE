@@ -25,8 +25,9 @@ class AISettings(BaseModel):
     max_tokens: int = 8192
     max_steps: int = 10
     
-    # Model routing settings
+    # Model routing and RAG settings
     routing_enabled: bool = False
+    rag_enabled: bool = True
     fast_provider: str = "gemini"
     fast_model: str = "gemini-3.1-flash-lite-preview"
     complex_provider: str = "nvidia"

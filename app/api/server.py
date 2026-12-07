@@ -1,5 +1,6 @@
 import os
 import asyncio
+import uuid
 from contextlib import asynccontextmanager
 from typing import List, Dict, Any, Optional
 from fastapi import FastAPI, Depends, WebSocket, WebSocketDisconnect, Query, Body, HTTPException, status
@@ -11,7 +12,7 @@ import uvicorn
 
 from app.api.security import verify_token, get_or_generate_token
 from app.config.config import settings
-from app.core.context import context
+from app.core.context import context, current_request_id
 from app.core.brain import Brain
 from app.core.mcp_manager import mcp_manager
 from app.memory.memory_manager import get_memory_manager
@@ -567,79 +568,85 @@ async def websocket_chat(websocket: WebSocket, token: str = Query(None)):
                 break
             session_id = data.get("session_id", "default_session")
             prompt = data.get("prompt", "")
-            
-            logger.info(f"WS Chat: Processing prompt '{prompt}' for session '{session_id}'")
-            
-            # Instantly halt any active speaking output when a new prompt starts
-            tts_engine.stop()
-            
-            def run_brain_thinking():
-                return brain.think(prompt, session_id=session_id, step_callback=step_callback)
-                
-            final_response = await loop.run_in_executor(None, run_brain_thinking)
+            req_id = uuid.uuid4().hex[:8]
+            req_tok = current_request_id.set(req_id)
 
-            # 1. Deliver the final answer to the UI immediately (before canvas/rotator sync)
-            await websocket.send_json({
-                "type": "final",
-                "response": final_response
-            })
+            try:
+                with logger.contextualize(request_id=req_id, session_id=session_id):
+                    logger.info(f"WS Chat: Processing prompt '{prompt}' for session '{session_id}'")
 
-            # 2. Enqueue voice speech immediately while post-turn sync runs in background
-            if settings.voice.enabled:
-                try:
-                    from app.voice.live_session import live_voice_session
-                    live_voice_session.say(final_response, event_type="done")
-                except Exception as e:
-                    logger.debug(f"WS Chat: Live voice output error: {e}")
-                    tts_engine.speak(final_response)
+                    # Instantly halt any active speaking output when a new prompt starts
+                    tts_engine.stop()
 
-            # 3. Run Obsidian Canvas update and Live Voice Rotator history sync in background
-            canvas_data = context.get_canvas_tracking()
+                    def run_brain_thinking():
+                        return brain.think(prompt, session_id=session_id, step_callback=step_callback)
 
-            async def _run_post_turn_sync(
-                user_prompt: str,
-                assistant_reply: str,
-                tracked_canvas: dict,
-            ) -> None:
-                if (
-                    tracked_canvas.get("created_notes")
-                    or tracked_canvas.get("referenced_urls")
-                    or tracked_canvas.get("retrieved_notes")
-                ):
-                    try:
-                        def run_canvas_update():
-                            connector = ObsidianConnector()
-                            connector.update_connections_canvas(
-                                query=user_prompt,
-                                created_notes=tracked_canvas["created_notes"],
-                                referenced_urls=tracked_canvas["referenced_urls"],
-                                retrieved_notes=tracked_canvas["retrieved_notes"],
+                    final_response = await loop.run_in_executor(None, run_brain_thinking)
+
+                    # 1. Deliver the final answer to the UI immediately (before canvas/rotator sync)
+                    await websocket.send_json({
+                        "type": "final",
+                        "response": final_response
+                    })
+
+                    # 2. Enqueue voice speech immediately while post-turn sync runs in background
+                    if settings.voice.enabled:
+                        try:
+                            from app.voice.live_session import live_voice_session
+                            live_voice_session.say(final_response, event_type="done")
+                        except Exception as e:
+                            logger.debug(f"WS Chat: Live voice output error: {e}")
+                            tts_engine.speak(final_response)
+
+                    # 3. Run Obsidian Canvas update and Live Voice Rotator history sync in background
+                    canvas_data = context.get_canvas_tracking()
+
+                    async def _run_post_turn_sync(
+                        user_prompt: str,
+                        assistant_reply: str,
+                        tracked_canvas: dict,
+                    ) -> None:
+                        if (
+                            tracked_canvas.get("created_notes")
+                            or tracked_canvas.get("referenced_urls")
+                            or tracked_canvas.get("retrieved_notes")
+                        ):
+                            try:
+                                def run_canvas_update():
+                                    connector = ObsidianConnector()
+                                    connector.update_connections_canvas(
+                                        query=user_prompt,
+                                        created_notes=tracked_canvas["created_notes"],
+                                        referenced_urls=tracked_canvas["referenced_urls"],
+                                        retrieved_notes=tracked_canvas["retrieved_notes"],
+                                    )
+                                await loop.run_in_executor(None, run_canvas_update)
+                            except Exception as ce:
+                                logger.exception(f"WS Chat: Background canvas update failed: {ce}")
+
+                        try:
+                            from app.voice.live_session import live_voice_session
+                            await loop.run_in_executor(
+                                None,
+                                lambda: (
+                                    live_voice_session.rotator.record_turn("user", user_prompt),
+                                    live_voice_session.rotator.record_turn("assistant", assistant_reply),
+                                ),
                             )
-                        await loop.run_in_executor(None, run_canvas_update)
-                    except Exception as ce:
-                        logger.exception(f"WS Chat: Background canvas update failed: {ce}")
+                        except Exception as re_err:
+                            logger.exception(f"WS Chat: Background Live Voice rotator sync failed: {re_err}")
 
-                try:
-                    from app.voice.live_session import live_voice_session
-                    await loop.run_in_executor(
-                        None,
-                        lambda: (
-                            live_voice_session.rotator.record_turn("user", user_prompt),
-                            live_voice_session.rotator.record_turn("assistant", assistant_reply),
-                        ),
-                    )
-                except Exception as re_err:
-                    logger.exception(f"WS Chat: Background Live Voice rotator sync failed: {re_err}")
+                    sync_task = asyncio.create_task(_run_post_turn_sync(prompt, final_response, canvas_data))
 
-            sync_task = asyncio.create_task(_run_post_turn_sync(prompt, final_response, canvas_data))
+                    def _log_sync_task_err(t: asyncio.Task) -> None:
+                        if not t.cancelled():
+                            exc = t.exception()
+                            if exc is not None:
+                                logger.exception(f"WS Chat: Unhandled post-turn sync error: {exc}")
 
-            def _log_sync_task_err(t: asyncio.Task) -> None:
-                if not t.cancelled():
-                    exc = t.exception()
-                    if exc is not None:
-                        logger.exception(f"WS Chat: Unhandled post-turn sync error: {exc}")
-
-            sync_task.add_done_callback(_log_sync_task_err)
+                    sync_task.add_done_callback(_log_sync_task_err)
+            finally:
+                current_request_id.reset(req_tok)
             
     except Exception as e:
         logger.error(f"WS Chat: Websocket Loop error: {e}")

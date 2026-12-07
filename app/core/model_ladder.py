@@ -166,10 +166,10 @@ def call_gemini_ladder(
     preferred_model: Optional[str] = None,
     timeout_ms: int = DEFAULT_TIMEOUT_MS,
     api_key: Optional[str] = None
-) -> Any:
+) -> Tuple[Any, str]:
     """
     Executes a Gemini call across the model ladder with automatic failover and cooldowns.
-    Returns the successful API response object, or raises the last exception if all fail.
+    Returns (response, model_used), or raises the last exception if all fail.
     """
     key = api_key or settings.gemini_api_key or ""
     if not key:
@@ -196,7 +196,7 @@ def call_gemini_ladder(
                 kwargs["config"] = config
 
             response = client.models.generate_content(**kwargs)
-            return response
+            return response, model
 
         except Exception as e:
             err_str = str(e)

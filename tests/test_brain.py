@@ -308,8 +308,7 @@ def test_think_keeps_provider_model_and_client_local_without_mutating_self():
          patch.object(settings.ai, "fast_provider", "gemini"), \
          patch.object(settings.ai, "fast_model", "gemini-3.1-flash-lite-preview"), \
          patch("app.core.brain.get_gemini_client", return_value=routed_client), \
-         patch("sys.modules", {k: v for k, v in __import__("sys").modules.items() if k != "pytest"}), \
-         patch("app.core.model_ladder.call_gemini_ladder", return_value=fake_gemini_resp) as mock_ladder:
+         patch("app.core.model_ladder.call_gemini_ladder", return_value=(fake_gemini_resp, "gemini-3.1-flash-lite-preview")) as mock_ladder:
         res = brain.think("say hi", session_id="local_state_sess")
 
     assert "Fast ok." in res

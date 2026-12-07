@@ -2,6 +2,7 @@ import os
 import re
 import sys
 import json
+import uuid
 from typing import List, Dict, Any, Optional, Tuple
 from loguru import logger
 from google import genai
@@ -11,7 +12,8 @@ from app.models.agent import AgentAction, ToolObservation
 from app.tools.base import get_tool_definitions, get_tool_definitions_for_groups
 from app.core.dispatcher import Dispatcher
 from app.memory.memory_manager import get_memory_manager
-from app.core.context import context
+from app.core.context import context, current_request_id
+from app.core.logging_setup import redact_secrets
 from app.core.state_machine import state_machine
 from app.core.tool_router import classify_request, escalate_group, get_tool_group
 
@@ -282,6 +284,7 @@ class Brain:
 
             try:
                 completion = use_client.chat.completions.create(**kwargs)
+                self._turn_state.last_model_used = use_model
                 raw_text = completion.choices[0].message.content.strip()
                 return raw_text
             except Exception as nv_err:
@@ -313,13 +316,18 @@ class Brain:
                         response_schema=self.schema,
                     )
                 gemini_key = settings.gemini_api_key or os.environ.get("GEMINI_API_KEY")
-                response = call_gemini_ladder(
+                ladder_res = call_gemini_ladder(
                     contents=prompt,
                     tier=SMART,
                     config=config,
                     preferred_model=None,
                     api_key=gemini_key,
                 )
+                if isinstance(ladder_res, tuple) and len(ladder_res) == 2:
+                    response, used_model = ladder_res
+                else:
+                    response, used_model = ladder_res, getattr(ladder_res, "model_used", "gemini-smart-fallback")
+                self._turn_state.last_model_used = used_model
                 return response.text.strip()
         else:
             # Gemini Call via Model Ladder with automatic failure cooldowns
@@ -339,13 +347,18 @@ class Brain:
                 )
 
             gemini_key = use_api_key if (use_provider == "gemini" and use_api_key) else (settings.gemini_api_key or os.environ.get("GEMINI_API_KEY"))
-            response = call_gemini_ladder(
+            ladder_res = call_gemini_ladder(
                 contents=prompt,
                 tier=tier,
                 config=config,
                 preferred_model=use_model,
                 api_key=gemini_key
             )
+            if isinstance(ladder_res, tuple) and len(ladder_res) == 2:
+                response, used_model = ladder_res
+            else:
+                response, used_model = ladder_res, getattr(ladder_res, "model_used", use_model)
+            self._turn_state.last_model_used = used_model
             return response.text.strip()
 
     def _finalize(self, response_text: Optional[str], session_id: str, history: Optional[List[Dict[str, Any]]] = None) -> str:
@@ -367,6 +380,9 @@ class Brain:
             final_resp = f"{base_resp} [Task complete]"
         else:
             final_resp = base_resp
+
+        safe_preview = redact_secrets(final_resp[:240]) + ("..." if len(final_resp) > 240 else "")
+        logger.info(f"Final Response: {safe_preview}")
 
         # Order-preserving, non-blocking save to MongoDB via single-worker executor
         try:
@@ -621,6 +637,17 @@ class Brain:
         return None
 
     def think(self, user_input: str, session_id: str = "default_session", step_callback = None) -> str:
+        existing_req_id = current_request_id.get()
+        req_id = existing_req_id or uuid.uuid4().hex[:8]
+        tok = current_request_id.set(req_id) if not existing_req_id else None
+        try:
+            with logger.contextualize(request_id=req_id, session_id=session_id):
+                return self._think_entry(user_input, session_id=session_id, step_callback=step_callback)
+        finally:
+            if tok is not None:
+                current_request_id.reset(tok)
+
+    def _think_entry(self, user_input: str, session_id: str = "default_session", step_callback = None) -> str:
         t0 = time.perf_counter()
         logger.info(f"Received user goal: {user_input} (Session: {session_id})")
         self._cached_codebase_context = None
@@ -721,8 +748,7 @@ class Brain:
             if saved_model:
                 active_model_name = saved_model
 
-            import sys
-            if getattr(settings.ai, "routing_enabled", False) and "pytest" not in sys.modules and saved_provider and saved_model:
+            if getattr(settings.ai, "routing_enabled", False) and saved_provider and saved_model:
                 if active_provider == "nvidia":
                     active_api_key = settings.nvidia_api_key or os.environ.get("NVIDIA_API_KEY")
                     active_client = get_nvidia_client()
@@ -741,8 +767,7 @@ class Brain:
             is_complex = self._detect_complexity(user_input)
 
             # Dynamic Model Routing based on request complexity
-            import sys
-            if getattr(settings.ai, "routing_enabled", False) and "pytest" not in sys.modules:
+            if getattr(settings.ai, "routing_enabled", False):
                 if is_complex:
                     active_provider = settings.ai.complex_provider.lower()
                     active_model_name = settings.ai.complex_model
@@ -891,7 +916,7 @@ class Brain:
             kw in user_input.lower()
             for kw in ("remember", "recall", "memory", "notes", "last time", "yesterday", "context", "history", "what did we")
         )
-        if should_query_rag and "pytest" not in sys.modules:
+        if should_query_rag and getattr(settings.ai, "rag_enabled", True):
             try:
                 memories = get_memory_manager().search_semantic_memories(user_input, limit=8)
                 # Filter by relevance: distance < 1.6
@@ -1312,10 +1337,12 @@ class Brain:
             )
             
             try:
+                self._turn_state.last_model_used = None
                 t_llm_start = time.perf_counter()
                 raw_text = self._generate_text_or_json(prompt, enforce_json=True)
                 t_llm = time.perf_counter() - t_llm_start
-                logger.info(f"⏱️ [PERF] Step {step} LLM call completed in {t_llm*1000:.1f}ms (model: {active_model_name})")
+                logged_model = getattr(self._turn_state, "last_model_used", None) or active_model_name
+                logger.info(f"⏱️ [PERF] Step {step} LLM call completed in {t_llm*1000:.1f}ms (model: {logged_model})")
                 logger.debug(f"Raw response: {raw_text}")
                 
                 # Clean up any potential markdown wrapper blocks (common in non-Gemini LLMs)

@@ -152,7 +152,8 @@ class LiveSessionRotator:
 
         try:
             logger.info("🧠 [Live Rotator] Generating session summary via Model Ladder FAST tier...")
-            resp = call_gemini_ladder(contents=prompt, tier=FAST)
+            ladder_res = call_gemini_ladder(contents=prompt, tier=FAST)
+            resp = ladder_res[0] if isinstance(ladder_res, tuple) and len(ladder_res) == 2 else ladder_res
             summary_text = resp.text.strip()
             self.current_summary = summary_text
             self.rotation_count += 1

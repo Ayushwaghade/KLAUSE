@@ -1,7 +1,10 @@
+import contextvars
 import threading
 import uuid
 from typing import Dict, Tuple, Set, Optional
 from loguru import logger
+
+current_request_id: contextvars.ContextVar[str] = contextvars.ContextVar("klause_request_id", default="")
 
 class SessionContext:
     def __init__(self):
