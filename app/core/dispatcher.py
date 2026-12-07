@@ -1,5 +1,6 @@
 import difflib
 import inspect
+import re
 from typing import Callable, Dict, Any, List, Optional
 from loguru import logger
 from app.tools.base import tool_registry
@@ -207,8 +208,17 @@ class Dispatcher:
             result = tool_inst.func(**kwargs)
             res_str = str(result).strip()
             
-            # Detect string-level error responses returned without exceptions
-            is_err_str = res_str.lower().startswith(("error:", "error ", "failed:", "failure:"))
+            # Detect string-level error responses returned without exceptions anywhere in leading text
+            leading = res_str[:300].strip()
+            content_tools = {"read_file", "git_diff", "git_log", "web_search", "mcp__playwright__browser_snapshot"}
+            leading_err_re = re.compile(
+                r"^(?:\[untrusted[^\n]*\]\s*)?(?:observation:\s*)?(?:error:|error\s|failed:|failed\s|failure:)",
+                re.IGNORECASE,
+            )
+            line_err_re = re.compile(r"(?:^|\n)\s*(?:error:|failed:|failed\s+to\b|failure:)", re.IGNORECASE)
+            is_err_str = bool(leading_err_re.match(leading)) or (
+                tool_name not in content_tools and bool(line_err_re.search(leading))
+            )
             if is_err_str:
                 logger.warning(f"Tool '{tool_name}' returned error output: {res_str[:120]}")
                 context.last_error = res_str[:200]

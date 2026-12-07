@@ -136,3 +136,23 @@ def test_list_background_processes_cleanup():
     assert 1001 in running_processes
     assert "http.server" in res
     assert "echo done" not in res
+
+
+@patch("subprocess.run")
+def test_run_terminal_command_nonzero_exit_reports_error_with_stdout(mock_run):
+    from app.core.dispatcher import Dispatcher
+
+    context.current_project_path = "C:\\dummy_project"
+    mock_proc = MagicMock()
+    mock_proc.returncode = 2
+    mock_proc.stdout = "partial stdout"
+    mock_proc.stderr = "fatal error details"
+    mock_run.return_value = mock_proc
+
+    dispatcher = Dispatcher(confirm_fn=lambda _: True)
+    obs = dispatcher.execute("run_terminal_command", {"command": "pytest"})
+
+    assert obs.success is False
+    assert "exit code 2" in obs.error.lower()
+    assert "fatal error details" in obs.error
+    assert "partial stdout" in obs.error

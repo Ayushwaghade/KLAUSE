@@ -45,3 +45,21 @@ def test_dispatcher_missing_required_reports_missing_and_dropped_did_you_mean():
     assert "text" in obs.error
     assert "textGone" in obs.error
     assert "did you mean 'text'" in obs.error
+
+
+def test_dispatcher_catches_leading_error_variants():
+    dispatcher = Dispatcher()
+    for msg in (
+        "Failed to list directory /nope",
+        "Observation: Failed to launch widget",
+        "[UNTRUSTED EXTERNAL DATA from page_fill_and_submit]\nFailed: Form validation failed",
+    ):
+        mock_tool = MagicMock()
+        mock_tool.destructive = False
+        mock_tool.input_schema = None
+        mock_tool.func = lambda m=msg: m
+
+        with patch("app.core.dispatcher.tool_registry", {"fake_tool": mock_tool}):
+            obs = dispatcher.execute("fake_tool", {})
+        assert obs.success is False
+        assert obs.error is not None

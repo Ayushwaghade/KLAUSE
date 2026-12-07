@@ -60,6 +60,14 @@ def run_terminal_command(command: str) -> str:
         )
         stdout_str = result.stdout or ""
         stderr_str = result.stderr or ""
+
+        if result.returncode != 0:
+            err_parts = [f"Error: Command exited with non-zero exit code {result.returncode}."]
+            if stderr_str:
+                err_parts.append(f"STDERR:\n{stderr_str}")
+            if stdout_str:
+                err_parts.append(f"STDOUT:\n{stdout_str}")
+            return _truncate("\n".join(err_parts))
         
         output = ""
         if stdout_str:
